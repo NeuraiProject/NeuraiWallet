@@ -125,6 +125,11 @@ answer `signPsbt` and `neurai_getAccountXpub` when the site lists them as option
 (`sendTransfer` is declared by the `bip122` profile but not implemented yet). Traffic goes through a relay
 that only ever sees opaque encrypted blobs and random topics; no private key leaves the device.
 
+- **Which address answers**: the first address of the wallet, so the account on a site stays the same
+  however many payments arrive. On the login and connection screens the user can pick another receive
+  address of a Legacy or ECDSA wallet (or of a PQ wallet that does not reuse its address); a hardware
+  wallet always answers with the key its device signs with. A session keeps the address it was approved
+  with. A login can instead use a private identity, derived from the site's domain (Legacy wallets only).
 - **`signPsbt`**: the wallet decodes the PSBT before anything is signed. It shows every output
   with its address and asset, what comes back to the wallet, what leaves it and the fee
   (`blue_modules/neurai/connect/psbt.ts`). It signs only the requested inputs of its own addresses,

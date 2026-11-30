@@ -68,6 +68,10 @@
     "about_depin": "Gives access to a DePIN chat or service (&NAME)."
   },
   "connect": {
+    "address_choose": "Choose an address",
+    "address_main": "Main",
+    "address_choose_hint": "The site only sees the address you choose. The first one is your main address: choosing the same one each time keeps your account on the site.",
+    "address_failed": "The addresses could not be prepared.",
     "blocked_expired": "This request has expired. Start the login again on the site.",
     "blocked_no_identity": "Not available with this wallet.",
     "blocked_no_wallet": "No wallet of this network is available to answer.",

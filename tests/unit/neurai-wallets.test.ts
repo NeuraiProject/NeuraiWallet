@@ -907,6 +907,37 @@ describe('Neurai wallets', () => {
       assert.deepStrictEqual(engineObjects(wallet), engineObjects(await nativeWindow(NeuraiECDSAWallet, 25)).slice(0, 50));
     }, 120_000);
 
+    it('answers Neurai Connect with its first address, whatever it has received', async () => {
+      const { wallet } = withHistory([external(0), external(2)]);
+      assert.strictEqual(await wallet.getConnectAddressAsync(), external(0));
+      await wallet.fetchTransactions();
+      assert.strictEqual(await wallet.getReceiveAddressAsync(), external(3));
+      assert.strictEqual(await wallet.getConnectAddressAsync(), external(0));
+      wallet.singleAddress = true;
+      assert.strictEqual(await wallet.getConnectAddressAsync(), external(0));
+
+      // Restarted, it answers without deriving the addresses again.
+      const restored = NeuraiHDWallet.fromJson(JSON.stringify(wallet)) as unknown as NeuraiHDWallet;
+      const ensureEngine = jest.spyOn(restored as unknown as { ensureEngine(): Promise<unknown> }, 'ensureEngine');
+      assert.strictEqual(await restored.getConnectAddressAsync(), external(0));
+      expect(ensureEngine).not.toHaveBeenCalled();
+
+      // Other words, passphrase or network: another first address.
+      restored.setPassphrase('another');
+      assert.notStrictEqual(await restored.getConnectAddressAsync(), external(0));
+    }, 60_000);
+
+    it('answers Neurai Connect with the first address of ECDSA and PQ wallets too', async () => {
+      const ecdsa = NeuraiECDSAWallet.forNetwork('testnet', KNOWN_MNEMONIC);
+      (ecdsa as unknown as { _receiveIndex: number })._receiveIndex = 4;
+      assert.strictEqual(await ecdsa.getConnectAddressAsync(), (await ecdsa.listOwnAddresses())[0]);
+      assert.notStrictEqual(await ecdsa.getReceiveAddressAsync(), await ecdsa.getConnectAddressAsync());
+
+      const pq = NeuraiPQWallet.forNetwork('testnet', KNOWN_MNEMONIC);
+      await pq.getChangeAddressAsync(); // takes the first address in the engine, which then receives on the second
+      assert.strictEqual(await pq.getConnectAddressAsync(), (await pq.listOwnAddresses())[0]);
+    }, 60_000);
+
     it('starts again from the first address on a new testnet', () => {
       const { wallet } = withHistory([]);
       const state = wallet as unknown as { _receiveIndex: number; _receiveAddress: string; discardTestnetChainState(): void };

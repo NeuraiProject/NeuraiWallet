@@ -17,15 +17,18 @@
  * The account exposed is always a **wallet** address (spec/session.md section
  * 3.3). Per-domain identity addresses exist so that a site cannot look the user
  * up on chain; handing one to a session, where `getAccountAddresses` promises
- * usable addresses, would defeat both purposes at once.
+ * usable addresses, would defeat both purposes at once. It is the wallet's
+ * first address unless the user picks another receive address; whichever it
+ * is, the session keeps it until it ends.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Fragment, useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { RouteProp, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import presentAlert, { AlertType } from '../../components/Alert';
+import { ConnectAddressPicker } from '../../components/ConnectAddressPicker';
 import { ConnectFooter, ConnectNoticeCard, ConnectOption, ConnectSiteIcon } from '../../components/ConnectUI';
 import Icon, { MaterialIconName } from '../../components/Icon';
 import {
@@ -37,6 +40,7 @@ import {
   useSettingsPalette,
 } from '../../components/settings/SettingsUI';
 import { connectClient, noteSessionApproved, peekIncoming, takeIncoming } from '../../blue_modules/neurai/connect/client';
+import { useConnectAddress } from '../../hooks/useConnectAddress';
 import { useConnectApprovalGate } from '../../hooks/useConnectApprovalGate';
 import { networkForCaip2 } from '../../blue_modules/neurai/connect/config';
 import { isNeuraiWallet } from '../../class/wallets/is-neurai-wallet';
@@ -105,30 +109,12 @@ const ConnectProposal: React.FC = () => {
   const [walletID, setWalletID] = useState<string | undefined>();
   const wallet = useMemo(() => candidates.find(w => w.getID() === walletID) ?? candidates[0], [candidates, walletID]);
 
-  const [address, setAddress] = useState<string | undefined>();
-  const [resolving, setResolving] = useState(true);
+  // The account a session exposes must be one the wallet can later sign for:
+  // a hardware wallet resolves this to the device's signing address.
+  const choice = useConnectAddress(wallet);
+  const { address, resolving } = choice;
   const { requireUnlock } = useConnectApprovalGate();
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!wallet) {
-      setResolving(false);
-      return;
-    }
-    let cancelled = false;
-    setResolving(true);
-    (async () => {
-      // The account a session exposes must be one the wallet can later sign
-      // for: a hardware wallet resolves this to the device's signing address.
-      const resolved = await wallet.getConnectAddressAsync().catch(() => undefined);
-      if (cancelled) return;
-      setAddress(resolved);
-      setResolving(false);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [wallet]);
 
   const approval = sessionApproval({ hasWallet: wallet !== undefined, address });
   const supported = useMemo(
@@ -254,17 +240,19 @@ const ConnectProposal: React.FC = () => {
               {candidates.map((candidate, i) => {
                 const selected = candidate.getID() === wallet?.getID();
                 return (
-                  <ConnectOption
-                    key={candidate.getID()}
-                    divider={i > 0}
-                    icon="account-balance-wallet"
-                    title={candidate.getLabel()}
-                    subtitle={candidate.typeReadable}
-                    detail={selected && !resolving ? address : undefined}
-                    selected={selected}
-                    onPress={() => setWalletID(candidate.getID())}
-                    testID={`ConnectWalletOption-${candidate.getID()}`}
-                  />
+                  <Fragment key={candidate.getID()}>
+                    <ConnectOption
+                      divider={i > 0}
+                      icon="account-balance-wallet"
+                      title={candidate.getLabel()}
+                      subtitle={candidate.typeReadable}
+                      detail={selected && !resolving ? address : undefined}
+                      selected={selected}
+                      onPress={() => setWalletID(candidate.getID())}
+                      testID={`ConnectWalletOption-${candidate.getID()}`}
+                    />
+                    {selected && !resolving && <ConnectAddressPicker wallet={candidate} choice={choice} disabled={busy} />}
+                  </Fragment>
                 );
               })}
               {resolving && <ActivityIndicator style={styles.spinner} color={p.accent} />}

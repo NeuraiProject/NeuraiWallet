@@ -22,7 +22,7 @@
 
 import { decodeAddress } from '@neuraiproject/neurai-create-transaction';
 import type { Session, SettledNamespaces } from '@neuraiproject/neurai-connect-wallet';
-import type { AbstractNeuraiWallet } from '../../class/wallets/abstract-neurai-wallet';
+import type { AbstractNeuraiWallet, NeuraiAddressEntry } from '../../class/wallets/abstract-neurai-wallet';
 import type { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
 import type { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
 import type { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
@@ -86,6 +86,25 @@ export function normalizeAddressPolicy(policy: unknown): ConnectAddressKind {
 export function defaultAddressKind(policy: unknown, identityAvailable: boolean): ConnectAddressKind {
   if (!identityAvailable) return 'wallet';
   return normalizeAddressPolicy(policy);
+}
+
+/**
+ * Whether the user may answer with another address of the wallet than its
+ * first. Not with a hardware wallet, whose device signs with one fixed key,
+ * nor with a post-quantum one that reuses its only address.
+ */
+export function canChooseAddress(wallet: { walletKind: string; isHardware: boolean }, pqAddressReuse: boolean): boolean {
+  if (wallet.isHardware) return false;
+  return wallet.walletKind !== 'pq' || !pqAddressReuse;
+}
+
+/**
+ * The addresses the user may choose from: the receive addresses the wallet has
+ * derived. Never change ones, since spec/session.md section 3.3 only lets a
+ * site see `m/44'/coin'/0'/0/i`.
+ */
+export function addressChoices(entries: readonly NeuraiAddressEntry[]): NeuraiAddressEntry[] {
+  return entries.filter(entry => !entry.change);
 }
 
 /** Why the login screen refuses to enable "Approve". Mapped to a sentence by the screen. */

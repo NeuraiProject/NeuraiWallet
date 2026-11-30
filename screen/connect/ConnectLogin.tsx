@@ -28,7 +28,8 @@
  * identity that no two sites can correlate, or a real wallet address the site
  * can look up on chain. The site states a preference in `addressPolicy`, which
  * nobody can verify and which therefore only decides which option starts
- * selected.
+ * selected. The wallet address is the wallet's first one, so that the account
+ * on the site is always the same, unless the user picks another.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -39,6 +40,7 @@ import dayjs from 'dayjs';
 import { buildCacao, buildCacaoPayload, formatAuthMessage } from '@neuraiproject/neurai-connect-wallet';
 
 import presentAlert, { AlertType } from '../../components/Alert';
+import { ConnectAddressPicker } from '../../components/ConnectAddressPicker';
 import { ConnectFooter, ConnectNoticeCard, ConnectOption, ConnectSiteIcon } from '../../components/ConnectUI';
 import Icon from '../../components/Icon';
 import {
@@ -52,6 +54,7 @@ import {
 import { concludeLogin, connectClient, peekIncoming, takeIncoming } from '../../blue_modules/neurai/connect/client';
 import { networkForCaip2 } from '../../blue_modules/neurai/connect/config';
 import { deriveDomainIdentity, recordDomainIdentity, type DomainIdentity } from '../../blue_modules/neurai/connect/identity';
+import { useConnectAddress } from '../../hooks/useConnectAddress';
 import { useConnectApprovalGate } from '../../hooks/useConnectApprovalGate';
 import { signConnectMessage } from '../../blue_modules/neurai/connect/signer';
 import { useNeuraiHwDevice } from '../../blue_modules/neurai-hw/useNeuraiHwDevice';
@@ -129,36 +132,33 @@ const ConnectLogin: React.FC = () => {
   const hw = useNeuraiHwDevice();
 
   const { requireUnlock } = useConnectApprovalGate();
-  const [identity, setIdentity] = useState<DomainIdentity | undefined>();
-  const [walletAddress, setWalletAddress] = useState<string | undefined>();
+  const walletChoice = useConnectAddress(wallet);
+  const walletAddress = walletChoice.address;
+  // Kept with the wallet it was derived from, for the same reason (see useConnectAddress).
+  const [derivedIdentity, setDerivedIdentity] = useState<{ walletID: string; identity: DomainIdentity | undefined } | undefined>();
+  const ownIdentity = derivedIdentity !== undefined && derivedIdentity.walletID === wallet?.getID() ? derivedIdentity : undefined;
+  const identity = ownIdentity?.identity;
   const [addressKind, setAddressKind] = useState<ConnectAddressKind | undefined>();
-  const [resolving, setResolving] = useState(true);
+  const resolving = walletChoice.resolving || (wallet !== undefined && payload !== undefined && ownIdentity === undefined);
   const [busy, setBusy] = useState(false);
   const [showText, setShowText] = useState(false);
 
   useEffect(() => {
-    if (!wallet || !payload) {
-      setResolving(false);
-      return;
-    }
+    if (!wallet || !payload) return;
     let cancelled = false;
-    setResolving(true);
     (async () => {
       // `deriveDomainIdentity` answers undefined for the wallets that have no
       // BIP44 account 101 to derive from (post-quantum, hardware); that is the
       // signal that the identity option cannot be offered at all.
       const derived = await deriveDomainIdentity(asConnectWallet(wallet), payload.domain).catch(() => undefined);
-      const address = await wallet.getConnectAddressAsync().catch(() => undefined);
       if (cancelled) return;
-      setIdentity(derived);
-      setWalletAddress(address);
+      setDerivedIdentity({ walletID: wallet.getID(), identity: derived });
       setAddressKind(current => {
         // Switching to a wallet that cannot derive an identity (post-quantum)
         // must move the choice, not leave it selected on an impossible option.
         if (current === 'identity' && derived === undefined) return 'wallet';
         return current ?? defaultAddressKind(payload.addressPolicy, derived !== undefined);
       });
-      setResolving(false);
     })();
     return () => {
       cancelled = true;
@@ -170,7 +170,8 @@ const ConnectLogin: React.FC = () => {
   const approval = loginApproval({
     hasWallet: onNetwork.length > 0,
     addressKind: addressKind ?? 'identity',
-    identityAvailable: identity !== undefined,
+    // Not known yet while it resolves: there is no address either, which is what blocks then.
+    identityAvailable: resolving || identity !== undefined,
     address: chosenAddress,
     expired: event?.verify.expired,
   });
@@ -356,6 +357,7 @@ const ConnectLogin: React.FC = () => {
                   onPress={() => setAddressKind('wallet')}
                   testID="ConnectAddressOption-wallet"
                 />
+                {wallet && addressKind === 'wallet' && <ConnectAddressPicker wallet={wallet} choice={walletChoice} disabled={busy} />}
               </>
             )}
           </SettingsCard>

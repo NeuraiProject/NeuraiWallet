@@ -2,8 +2,9 @@
  * One of a wallet's addresses in a list, compact: its index in a small round
  * badge, the address in monospace (cut in the middle, or whole with the match
  * marked while searching) and, once it has received or spent, a quiet "Used"
- * with its address dimmed, so fresh and used addresses tell apart at a glance.
- * Tapping it opens the address.
+ * with its address dimmed, so fresh and used addresses tell apart at a glance
+ * (not dimmed where one is chosen: a used address is as good a choice).
+ * Tapping it opens the address, or picks it where one is chosen (`selected`).
  */
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -20,15 +21,19 @@ interface AddressRowProps {
   onPress: () => void;
   search?: string;
   divider?: boolean;
+  /** Given where an address is chosen: the row is then a radio button. */
+  selected?: boolean;
 }
 
-export const AddressRow: React.FC<AddressRowProps> = ({ address, index, used, onPress, search = '', divider }) => {
+export const AddressRow: React.FC<AddressRowProps> = ({ address, index, used, onPress, search = '', divider, selected }) => {
   const p = useSettingsPalette();
-  const color = used ? p.mutedOnCard : p.ink;
+  const choosing = selected !== undefined;
+  const color = used && !choosing ? p.mutedOnCard : p.ink;
   return (
     <Pressable
       onPress={onPress}
-      accessibilityRole="button"
+      accessibilityRole={choosing ? 'radio' : 'button'}
+      accessibilityState={choosing ? { checked: selected } : undefined}
       accessibilityLabel={used ? `${index}, ${address}, ${loc.addresses.used}` : `${index}, ${address}`}
       testID={`AddressRow-${index}`}
       style={({ pressed }) => [
@@ -57,7 +62,16 @@ export const AddressRow: React.FC<AddressRowProps> = ({ address, index, used, on
           <Text style={[styles.usedText, { color: p.mutedOnCard }]}>{loc.addresses.used}</Text>
         </View>
       )}
-      <Icon name="chevron-right" type="material" size={18} color={p.mutedOnCard} />
+      {choosing ? (
+        <Icon
+          name={selected ? 'radio-button-checked' : 'radio-button-unchecked'}
+          type="material"
+          size={22}
+          color={selected ? p.accent : p.mutedOnCard}
+        />
+      ) : (
+        <Icon name="chevron-right" type="material" size={18} color={p.mutedOnCard} />
+      )}
     </Pressable>
   );
 };

@@ -27,6 +27,10 @@
     "enter_url": "Escribe la URL"
   },
   "connect": {
+    "address_choose": "Elegir dirección",
+    "address_main": "Principal",
+    "address_choose_hint": "El sitio solo ve la dirección que elijas. La primera es tu dirección principal: elige siempre la misma para conservar tu cuenta en el sitio.",
+    "address_failed": "No se pudieron preparar las direcciones.",
     "blocked_expired": "Esta petición ha caducado. Vuelve a iniciar sesión en el sitio.",
     "blocked_no_identity": "No disponible con esta cartera.",
     "blocked_no_wallet": "No hay ninguna cartera de esta red disponible para responder.",

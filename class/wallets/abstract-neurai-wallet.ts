@@ -1036,15 +1036,20 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
   /**
    * The address Neurai Connect exposes to a site and signs messages with.
    *
-   * A session or a login is bound to one address, and the signature the site
-   * verifies must come from that address's key. For a software wallet every
-   * address has its key at hand, so the current receive address is as good as
-   * any. A hardware wallet overrides this: its device signs with one fixed
-   * key, and Connect has to expose exactly that address, not whichever receive
-   * address HD discovery currently points at.
+   * A site tells accounts apart by address, so it is the first one and never
+   * moves: the current receive address changes with every payment (a site
+   * would see a new account at each login) and is by definition an unused one,
+   * with nothing a site could look up on the chain. The approval screens let
+   * the user pick another receive address instead. A hardware wallet overrides
+   * this: its device signs with one fixed key.
    */
   async getConnectAddressAsync(): Promise<string> {
-    return this.getReceiveAddressAsync();
+    // The same answer without the engine, when it is persisted (see getReceiveAddressAsync).
+    const cached = this.walletKind === 'pq' ? this._getCachedReceiveAddress() : this._mainAddress;
+    if (cached) return cached;
+    const [first] = (await this.ensureEngine()).getAddresses();
+    if (!first) throw new Error('Engine has no addresses');
+    return first;
   }
 
   async getChangeAddressAsync(): Promise<string> {

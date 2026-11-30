@@ -19,7 +19,9 @@
 import {
   CONNECT_EMPTY_FIELD,
   connectedSites,
+  addressChoices,
   addressFromCaip10,
+  canChooseAddress,
   caip10Account,
   defaultAddressKind,
   describeError,
@@ -87,6 +89,32 @@ describe('addressPolicy', () => {
     // Post-quantum and hardware wallets have no BIP44 account 101 to derive from.
     expect(defaultAddressKind(undefined, false)).toBe('wallet');
     expect(defaultAddressKind('identity', false)).toBe('wallet');
+  });
+});
+
+describe('choosing the wallet address', () => {
+  const software = (walletKind: string) => ({ walletKind, isHardware: false });
+
+  it('is offered unless the wallet answers with a fixed address', () => {
+    expect(canChooseAddress(software('legacy'), true)).toBe(true);
+    expect(canChooseAddress(software('ecdsa'), true)).toBe(true);
+    // A post-quantum wallet that reuses its address has no other to offer.
+    expect(canChooseAddress(software('pq'), true)).toBe(false);
+    expect(canChooseAddress(software('pq'), false)).toBe(true);
+    // The device signs with one key, whatever the wallet kind.
+    expect(canChooseAddress({ walletKind: 'legacy', isHardware: true }, false)).toBe(false);
+    expect(canChooseAddress({ walletKind: 'pq', isHardware: true }, false)).toBe(false);
+  });
+
+  it('offers receive addresses in derivation order, never change ones', () => {
+    expect(
+      addressChoices([
+        { address: 'r0', index: 0, change: false },
+        { address: 'c0', index: 0, change: true },
+        { address: 'r1', index: 1, change: false },
+        { address: 'c1', index: 1, change: true },
+      ]).map(entry => entry.address),
+    ).toEqual(['r0', 'r1']);
   });
 });
 
