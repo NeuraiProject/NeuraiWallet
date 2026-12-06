@@ -6,6 +6,7 @@
 
 import { sign, type SignHashType } from '@neuraiproject/neurai-sign-transaction';
 import type { NzkFamily } from '@neuraiproject/neurai-privacy';
+import { c7WalletBirth } from '@neuraiproject/neurai-privacy/client';
 
 import type { AbstractNeuraiWallet } from '../../../class/wallets/abstract-neurai-wallet';
 import { signerNetworkFor } from '../keyNetwork';
@@ -35,6 +36,9 @@ export type PrivacyWallet = Pick<
   | 'getBaseCurrencyName'
   | 'buildSendTransaction'
   | 'notePrivacyPoolBalance'
+  | 'getPrivacyPoolBalance'
+  | 'getPrivacyBirth'
+  | 'forgetPrivacyBirth'
 >;
 
 /** C6 needs an RPC reply within this time; pending reservations survive a timeout. */
@@ -92,6 +96,35 @@ export function createPrivacyRpc(wallet: PrivacyWallet): PoolRpc {
       if (timer) clearTimeout(timer);
     }
   };
+}
+
+/** How long a new wallet waits for its birth block: not worth holding anything up for. */
+const BIRTH_TIMEOUT_MS = 10_000;
+
+/**
+ * Notes where words this app has just made were born, from the wallet's own
+ * service (`c7WalletBirth`): the privacy pool then never looks for their notes
+ * in older history. Without an answer in time (offline, slow service) nothing
+ * is noted and the pool searches all of it, as for imported words. Only for
+ * words made here: true when noted.
+ */
+export async function notePrivacyBirth(wallet: Pick<AbstractNeuraiWallet, 'getBackend' | 'notePrivacyBirth'>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const birth = await Promise.race([
+      c7WalletBirth((method, params) => wallet.getBackend().rpc(method, params)),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('birth block timeout')), BIRTH_TIMEOUT_MS);
+      }),
+    ]);
+    wallet.notePrivacyBirth(birth);
+    return true;
+  } catch (error) {
+    console.debug('[privacy] no birth block for the new words', error);
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**

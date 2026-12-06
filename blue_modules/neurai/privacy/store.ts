@@ -28,6 +28,10 @@
  *
  * AsyncStorage is not used: its Android rows are limited to about 2 MB and a
  * journal may reach 8 MB.
+ *
+ * The same store keeps the public state of the pool between sessions: pages
+ * named by their hash and one encrypted head per wallet that says which pages
+ * hold its state. Pages no head names any more are removed.
  */
 
 import RNFS from 'react-native-fs';
@@ -138,6 +142,19 @@ export class FileCasStore {
       await RNFS.writeFile(`${path}.tmp`, replacement, 'utf8');
       await this.install(path);
       return true;
+    });
+  }
+
+  /**
+   * Removes the entry of `key`: the library drops pool pages no head names any
+   * more, and the scan caches of versions before 0.5.0. An interrupted write of
+   * the entry is settled first, so no file left beside it can bring it back.
+   */
+  remove(key: string): Promise<void> {
+    const path = this.file(key);
+    return this.serialize(async () => {
+      await this.recover(path);
+      await this.removeIfPresent(path);
     });
   }
 

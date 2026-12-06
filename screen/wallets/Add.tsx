@@ -10,6 +10,7 @@ import { Keyboard, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 
 import triggerHapticFeedback, { HapticFeedbackTypes } from '../../blue_modules/hapticFeedback';
 import { chainFor, isKindAvailable, NeuraiNetwork, WalletKind } from '../../blue_modules/neurai';
+import { notePrivacyBirth } from '../../blue_modules/neurai/privacy/wallet';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
 import { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
@@ -65,7 +66,7 @@ const KINDS: { kind: WalletKind; icon: HomeWalletKind; title: string; explain: s
 
 const WalletsAdd: React.FC = () => {
   const p = useSettingsPalette();
-  const { addWalletAndSave } = useStorage();
+  const { addWalletAndSave, saveToDisk } = useStorage();
   const { navigate, goBack } = useExtendedNavigation<NavigationProps>();
 
   const [label, setLabel] = useState('');
@@ -90,6 +91,12 @@ const WalletsAdd: React.FC = () => {
       // Rejects (and drops the wallet again) when it was not saved: the backup
       // screen is only reached for a wallet that is on disk.
       await addWalletAndSave(wallet);
+      // These words were made just now: the privacy pool need not look for
+      // their notes in older history. Noted in the background; without it the
+      // pool searches all of it, as for imported words.
+      notePrivacyBirth(wallet)
+        .then(noted => (noted ? saveToDisk() : undefined))
+        .catch(error => console.debug('[privacy] saving the birth block failed', error));
       triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
       navigate('PleaseBackup', { walletID: wallet.getID() });
     } catch (err: any) {
@@ -97,7 +104,7 @@ const WalletsAdd: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [walletKind, network, label, addWalletAndSave, navigate]);
+  }, [walletKind, network, label, addWalletAndSave, saveToDisk, navigate]);
 
   const onNetworkChange = useCallback((next: NeuraiNetwork) => {
     setNetwork(next);

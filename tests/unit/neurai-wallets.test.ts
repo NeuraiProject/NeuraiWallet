@@ -22,6 +22,7 @@ import { setSingleAddressForAll } from '../../blue_modules/neurai/addressPolicy'
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
 import { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
+import { notePrivacyBirth } from '../../blue_modules/neurai/privacy/wallet';
 
 const KNOWN_MNEMONIC = 'result pact model attract result puzzle final boss private educate luggage era';
 
@@ -1037,6 +1038,47 @@ describe('Neurai wallets', () => {
 
       w.setPassphrase('other identity');
       assert.strictEqual(w.getPrivacyPoolBalance('pool-a'), null);
+    });
+
+    it('keeps the birth block of words made here, after a restart, until the words, the network or the user drop it', async () => {
+      const birth = { height: 90, hash: 'ab'.repeat(32) };
+      const w = NeuraiPQWallet.forNetwork('testnet', KNOWN_MNEMONIC);
+      assert.strictEqual(w.getPrivacyBirth(), null, 'imported words have none');
+      assert.throws(() => w.notePrivacyBirth({ height: -1, hash: birth.hash }), /birth/);
+      assert.throws(() => w.notePrivacyBirth({ height: 90, hash: 'not a hash' }), /birth/);
+
+      // Noted from the wallet's own service: the block 10 below its tip.
+      const asked: unknown[][] = [];
+      const service = {
+        rpc: async (method: string, params: unknown[]) => {
+          asked.push([method, ...params]);
+          return method === 'getblockcount' ? 100 : birth.hash;
+        },
+      };
+      const made = { getBackend: () => service, notePrivacyBirth: (b: typeof birth) => w.notePrivacyBirth(b) };
+      assert.strictEqual(await notePrivacyBirth(made as any), true);
+      assert.deepStrictEqual(asked, [['getblockcount'], ['getblockhash', 90]]);
+      assert.deepStrictEqual(w.getPrivacyBirth(), birth);
+
+      const restored = NeuraiPQWallet.fromJson(JSON.stringify(w)) as unknown as NeuraiPQWallet;
+      assert.deepStrictEqual(restored.getPrivacyBirth(), birth);
+      assert.strictEqual(restored.forgetPrivacyBirth(), true, 'search from the start');
+      assert.strictEqual(restored.getPrivacyBirth(), null);
+      assert.strictEqual(restored.forgetPrivacyBirth(), false);
+
+      w.setPassphrase('other identity');
+      assert.strictEqual(w.getPrivacyBirth(), null, 'another identity was not born then');
+      const hd = NeuraiHDWallet.forNetwork('testnet', KNOWN_MNEMONIC);
+      hd.notePrivacyBirth(birth);
+      hd.setNetwork(chainFor('mainnet', 'legacy'));
+      assert.strictEqual(hd.getPrivacyBirth(), null, 'another chain has other blocks');
+
+      // Offline or a failing service: nothing is noted, and the pool searches everything.
+      const offline = {
+        getBackend: () => ({ rpc: async () => Promise.reject(new Error('offline')) }),
+        notePrivacyBirth: () => assert.fail('noted'),
+      };
+      assert.strictEqual(await notePrivacyBirth(offline as any), false);
     });
   });
 

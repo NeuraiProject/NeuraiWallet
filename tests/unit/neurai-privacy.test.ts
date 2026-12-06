@@ -342,7 +342,19 @@ describe('progress labels', () => {
     witness: 'Computing witness',
     proving: 'Building proof',
     verifyingProof: 'Verifying proof',
+    history: 'Pool history',
+    detecting: 'Finding notes',
+    spends: 'Verifying spends',
+    reorganized: 'Chain changed',
   };
+
+  it('shortens the stages of a scan from sealed chunks', () => {
+    expect(shortStage('Reading the sealed C7 pool history: part 3 of 98', labels)).toBe('Pool history 3/98');
+    expect(shortStage("Looking for this wallet's notes in older pool history: part 7 of 98", labels)).toBe('Finding notes 7/98');
+    expect(shortStage('Verifying the spends of the pool', labels)).toBe('Verifying spends');
+    expect(shortStage('The chain changed: reading the pool again from the last common block', labels)).toBe('Chain changed');
+    expect(shortStage('Sealing C7 pool history part 12', labels)).toBe('Saving history');
+  });
 
   it('shortens the worker stage messages to one line', () => {
     expect(shortStage('Checking pool operation at block 22127 (chain snapshot 25340)', labels)).toBe('Syncing 22127/25340');

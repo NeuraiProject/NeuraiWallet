@@ -110,6 +110,17 @@ export interface PrivacyPoolSnapshot {
   at: number;
 }
 
+/**
+ * The block this app made the wallet words after (`c7WalletBirth`: the tip
+ * less a reorganization margin). No payment to these words can be older, so
+ * the privacy pool does not look for their notes before it. Never set for
+ * imported words.
+ */
+export interface PrivacyBirth {
+  height: number;
+  hash: string;
+}
+
 /** A reading this old is saved again even if the balance did not change, so "seen" stays close after a restart. */
 const PRIVACY_POOL_RESAVE_MS = 10 * 60 * 1000;
 
@@ -405,6 +416,8 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
   protected _addressTxids: Record<string, string[]> | null;
   /** The private balance last read in the privacy pool. Persisted; forgotten with the identity. */
   _privacyPool: PrivacyPoolSnapshot | null;
+  /** Where these words were born, when this app made them. Persisted; forgotten with the identity. */
+  _privacyBirth: PrivacyBirth | null;
   /** Mempool transactions the server pushed per address since (the history
    * has only confirmed ones); dropped as they show up confirmed. Runtime only. */
   private _pushedAddressTxids: Record<string, string[]>;
@@ -451,6 +464,7 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     this._addressTxids = null;
     this._pushedAddressTxids = {};
     this._privacyPool = null;
+    this._privacyBirth = null;
     this.singleAddress = false;
     this._receiveIndex = 0;
     this._changeIndex = 0;
@@ -512,6 +526,8 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     this._addressTxids = null;
     this._pushedAddressTxids = {};
     this._privacyPool = null;
+    // A block of the chain that was reset.
+    this._privacyBirth = null;
     this.testnetGenesis = CURRENT_TESTNET_GENESIS;
   }
 
@@ -548,6 +564,8 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     this._addressTxids = null;
     this._pushedAddressTxids = {};
     this._privacyPool = null;
+    // Other words were not born then, and another chain has other blocks.
+    this._privacyBirth = null;
   }
 
   getNetwork(): NeuraiChainType {
@@ -1171,6 +1189,27 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     const worthSaving = !last || last.pool !== pool || last.balanceAtomic !== balanceAtomic || now - last.at > PRIVACY_POOL_RESAVE_MS;
     this._privacyPool = { pool, balanceAtomic, height, at: now };
     return worthSaving;
+  }
+
+  /** Keeps where these words were born (`c7WalletBirth`): only right after this app made them. */
+  notePrivacyBirth(birth: PrivacyBirth): void {
+    if (!Number.isSafeInteger(birth?.height) || birth.height < 0 || !/^[0-9a-f]{64}$/.test(birth?.hash ?? '')) {
+      throw new Error('Invalid birth block');
+    }
+    this._privacyBirth = { height: birth.height, hash: birth.hash };
+  }
+
+  /** Where these words were born, when this app made them and knows it; null for imported words. */
+  getPrivacyBirth(): PrivacyBirth | null {
+    const birth = this._privacyBirth;
+    return birth && Number.isSafeInteger(birth.height) && birth.height >= 0 && /^[0-9a-f]{64}$/.test(birth.hash) ? { ...birth } : null;
+  }
+
+  /** "Search from the start": the pool looks for the notes of these words in its whole history. True when there was one. */
+  forgetPrivacyBirth(): boolean {
+    const had = this._privacyBirth !== null;
+    this._privacyBirth = null;
+    return had;
   }
 
   /** The private balance last read in `pool` and when, or null if it was never read on this device. */

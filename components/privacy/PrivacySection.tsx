@@ -1,7 +1,8 @@
 /**
  * Privacy tab of a testnet wallet (C7 TEST pool), in the settings' style: a
- * card with the pool's state in words, the private balance and the way to
- * open the private wallet; the private address with copy, QR and a new one;
+ * card with the pool's state in words, the private balance with the three
+ * states of the last scan and the way to open the private wallet; the private
+ * address with copy, QR and a new one;
  * the operations; and the latest activity. The gear opens the advanced
  * settings. Switching pools keeps the others' sessions open. The proving
  * engine (hidden WebView) lives only while this tab is open.
@@ -15,7 +16,7 @@ import { formatXna } from '@neuraiproject/neurai-privacy/client';
 import { DEFAULT_PRIVACY_POOL, PRIVACY_POOLS, type C6Runtime, type PrivacyPoolId } from '../../blue_modules/neurai/privacy/deployment';
 import type { PrivacyWallet } from '../../blue_modules/neurai/privacy/wallet';
 import { useC6Operations } from '../../hooks/useC6Operations';
-import { useC6PrivateWallet } from '../../hooks/useC6PrivateWallet';
+import { useC6PrivateWallet, type C6ScanStatus } from '../../hooks/useC6PrivateWallet';
 import useScrollAboveKeyboard from '../../hooks/useScrollAboveKeyboard';
 import { isNeuraiWallet } from '../../class/wallets/is-neurai-wallet';
 import { useStorage } from '../../hooks/context/useStorage';
@@ -55,6 +56,36 @@ const ACTION_ICON: Record<string, MaterialIconName> = {
   withdraw: 'logout',
   join: 'call-merge',
 };
+
+/**
+ * The three states of the last scan, each with its dot: from which block the
+ * notes are found (the search goes on in older blocks until it reaches the
+ * birth of the pool or of the words), whether the spends are verified (until
+ * then the balance is provisional), and whether the wallet can pay.
+ */
+function ScanState({ status, searching }: { status: C6ScanStatus; searching: boolean }) {
+  const notes = String(loc.formatString(loc.privacy.state_notes_from, { height: status.detectedFrom }));
+  return (
+    <View style={styles.states} testID="PrivacyScanState">
+      <SettingsStatusLine
+        tone={status.detectionComplete ? 'ok' : 'idle'}
+        busy={!status.detectionComplete && searching}
+        text={status.detectionComplete ? notes : `${notes} · ${loc.privacy.state_searching}`}
+        testID="PrivacyStateNotes"
+      />
+      <SettingsStatusLine
+        tone={status.spendsVerified ? 'ok' : 'idle'}
+        text={status.spendsVerified ? loc.privacy.state_spends_verified : loc.privacy.state_spends_pending}
+        testID="PrivacyStateSpends"
+      />
+      <SettingsStatusLine
+        tone={status.readyToPay ? 'ok' : 'idle'}
+        text={status.readyToPay ? loc.privacy.state_ready : loc.privacy.state_not_ready}
+        testID="PrivacyStateReady"
+      />
+    </View>
+  );
+}
 
 /** Seconds since `busy` turned on. */
 function useElapsed(busy: boolean): number {
@@ -108,7 +139,14 @@ function PoolView({
   const address = pool.receiving?.current?.address ?? '';
   const elapsed = useElapsed(busy);
 
-  const unlock = useCallback(() => pool.run(loc.privacy.opening, () => pool.unlock({ zkPassphrase })), [pool, zkPassphrase]);
+  // The first reading of the pool on this device may be a large download: announced before it starts.
+  const unlock = useCallback(
+    () =>
+      pool.run(loc.privacy.opening, async () => {
+        if (await pool.confirmDownload()) await pool.unlock({ zkPassphrase });
+      }),
+    [pool, zkPassphrase],
+  );
   const lock = useCallback(() => {
     pool.lock();
     setShowQr(false);
@@ -234,6 +272,7 @@ function PoolView({
           ) : (
             <Hint>{loc.privacy.locked_hint}</Hint>
           )}
+          {summary?.status ? <ScanState status={summary.status} searching={pool.sync.syncing} /> : null}
         </View>
 
         {pool.open ? null : progress}
@@ -465,6 +504,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 18, fontWeight: '700' },
   balanceBlock: { borderTopWidth: StyleSheet.hairlineWidth * 2, paddingTop: 14, rowGap: 4 },
   balance: { fontSize: 32, fontWeight: '700', letterSpacing: -0.5 },
+  states: { rowGap: 4, paddingTop: 6 },
   notice: { borderRadius: 24, borderWidth: 1, padding: 16, rowGap: 14 },
   noticeHead: { flexDirection: 'row', alignItems: 'flex-start', columnGap: 12 },
   noticeIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },

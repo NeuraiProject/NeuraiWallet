@@ -1,7 +1,8 @@
 /**
  * Advanced privacy settings behind the gear, as a sheet from the bottom in
  * the settings' style: ZK passphrase and lock, encrypted history backup and
- * restore, proving files, and the pinned pool instance.
+ * restore, the search from the start for words made here, proving files, and
+ * the pinned pool instance.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -64,8 +65,16 @@ export function C6SettingsSheet(props: {
       const { data } = await showFilePickerAndReadFile();
       if (!data) return;
       if (data.length > MAX_BACKUP_CHARS) throw new Error(loc.privacy.error_backup_too_large);
-      await pool.unlock({ backup: JSON.parse(data), zkPassphrase: props.zkPassphrase });
+      const backup = JSON.parse(data);
+      if (!pool.open && !(await pool.confirmDownload())) return;
+      await pool.unlock({ backup, zkPassphrase: props.zkPassphrase });
     });
+
+  // Words made in this app are searched for notes from their birth block on: shown, with the way back to all of it,
+  // once that search is over.
+  const status = pool.open ? pool.summary?.status : undefined;
+  const anchorHeight = (runtime.config.deployment as { anchor?: { height?: number } }).anchor?.height ?? 0;
+  const bornAt = status?.detectionComplete && status.detectedFrom > anchorHeight ? status.detectedFrom : null;
 
   const saveHistory = () =>
     pool.run(loc.privacy.saving_backup, async token => {
@@ -148,6 +157,21 @@ export function C6SettingsSheet(props: {
                   divider
                   testID="PrivacyNewHistory"
                 />
+              ) : null}
+              {bornAt !== null ? (
+                <>
+                  <View style={styles.rowsHint}>
+                    <Hint>{String(loc.formatString(loc.privacy.search_all_hint, { height: bornAt }))}</Hint>
+                  </View>
+                  <SettingsRow
+                    icon="manage-search"
+                    title={loc.privacy.search_all}
+                    onPress={pool.searchAll}
+                    disabled={busy}
+                    divider
+                    testID="PrivacySearchAll"
+                  />
+                </>
               ) : null}
             </Section>
 

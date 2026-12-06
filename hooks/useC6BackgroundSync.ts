@@ -6,6 +6,8 @@ type Options = {
   active: boolean;
   paused: boolean;
   tip?: Tip;
+  /** The search for this wallet's notes in older pool history is not over: scan again soon, without a new block. */
+  searching?: boolean;
   rpc: ((method: string, params?: unknown[]) => Promise<any>) | null;
   canStart: () => boolean;
   scan: () => Promise<unknown>;
@@ -13,12 +15,16 @@ type Options = {
 };
 
 const POLL_MS = 20_000;
+/** While the search for notes goes on: the next scan starts about this long after one ends. */
+const SEARCH_POLL_MS = 1_000;
 
 /**
  * Port of the web wallet's C6 auto-sync: check the tip cheaply while the app
- * is in the foreground and rescan only when it changed. The caller shares the
- * pending promise with foreground actions, because a single worker must never
- * receive overlapping scan/prove/journal requests. It never broadcasts.
+ * is in the foreground and rescan only when it changed, or while the search
+ * for this wallet's notes in older pool history goes on (each scan gives it a
+ * few seconds). The caller shares the pending promise with foreground actions,
+ * because a single worker must never receive overlapping
+ * scan/prove/journal requests. It never broadcasts.
  */
 export function useC6BackgroundSync(options: Options) {
   const latest = useRef(options);
@@ -69,7 +75,7 @@ export function useC6BackgroundSync(options: Options) {
         if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) throw new Error('RPC returned an invalid chain tip');
         // A foreground action may have taken the worker while the tip RPC was pending.
         if (latest.current.paused || !latest.current.canStart()) return;
-        if (hash !== latest.current.tip?.hash) {
+        if (hash !== latest.current.tip?.hash || latest.current.searching) {
           setSyncing(true);
           const result = await latest.current.scan();
           if (!valid()) return;
@@ -109,6 +115,14 @@ export function useC6BackgroundSync(options: Options) {
       subscription.remove();
     };
   }, [options.active, options.rpc, poll, reset, invalidate]);
+
+  // The search goes on slice after slice while the wallet is on screen; a poll that finds a scan running does nothing.
+  const searching = options.active && !!options.searching;
+  useEffect(() => {
+    if (!searching) return;
+    const timer = setInterval(poll, SEARCH_POLL_MS);
+    return () => clearInterval(timer);
+  }, [searching, poll]);
 
   return { syncing, warning, wait, isRunning, reset };
 }

@@ -9,6 +9,10 @@
  *
  * Role `util`: slow helpers the app would run poorly on Hermes (Argon2id
  * vaults).
+ *
+ * While older pool history is searched for the wallet's notes, a few nested
+ * workers test the view tags of its records (the bundled view tag worker,
+ * started from a blob: URL like this one).
  */
 
 import * as snarkjs from 'snarkjs';
@@ -16,6 +20,11 @@ import { startC7PoolWorker } from '@neuraiproject/neurai-privacy/worker';
 import { openVault, sealVault } from '@neuraiproject/neurai-privacy/browser';
 
 import { ARTIFACT_CHUNK_BYTES } from '../blue_modules/neurai/privacy/protocol';
+
+declare const __PRIVACY_VIEW_TAG_SOURCE__: string;
+
+/** At most this many view tag threads, and one core left for the pool worker. */
+const MAX_VIEW_TAG_THREADS = 4;
 
 /** Messages from the page. */
 type PageMessage =
@@ -27,10 +36,24 @@ type PageMessage =
 interface WorkerGlobal {
   postMessage(message: unknown, transfer?: ArrayBuffer[]): void;
   onmessage: ((event: { data: PageMessage }) => void) | null;
-  navigator: unknown;
+  navigator: { hardwareConcurrency?: number };
+  Worker?: new (url: string) => Worker;
 }
 
 const ctx = self as unknown as WorkerGlobal;
+
+/**
+ * Taken before the pool worker starts: with `singleThread` it reports one core
+ * through this scope's navigator. Without nested workers (or without a spare
+ * core) the search runs in the pool worker itself.
+ */
+const NestedWorker = ctx.Worker;
+const viewTagThreads = NestedWorker ? Math.min(MAX_VIEW_TAG_THREADS, Math.max(0, (ctx.navigator.hardwareConcurrency ?? 1) - 1)) : 0;
+let viewTagUrl: string | null = null;
+function spawnViewTagWorker(): Worker {
+  viewTagUrl ??= URL.createObjectURL(new Blob([__PRIVACY_VIEW_TAG_SOURCE__], { type: 'text/javascript' }));
+  return new NestedWorker!(viewTagUrl);
+}
 
 /** The scope `startC7PoolWorker` talks to: its posts go to the page tagged as pool traffic. */
 const poolScope: { postMessage(message: unknown): void; onmessage: ((event: { data: unknown }) => unknown) | null; navigator: unknown } = {
@@ -93,6 +116,7 @@ ctx.onmessage = ({ data }) => {
           durableJournal: true,
           reservations: [],
           singleThread: true,
+          ...(viewTagThreads >= 2 ? { viewTagThreads, spawnViewTagWorker } : {}),
         });
       } catch (error) {
         ctx.postMessage({ k: 'fatal', message: error instanceof Error ? error.message : String(error) });

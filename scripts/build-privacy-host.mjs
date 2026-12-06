@@ -2,10 +2,11 @@
 /**
  * Bundles the hidden privacy WebView (privacy-host/) into one HTML string.
  *
- * Hermes has no WebAssembly, so snarkjs and the C6 proving worker of
+ * Hermes has no WebAssembly, so snarkjs and the C7 proving worker of
  * @neuraiproject/neurai-privacy run in a WebView. The worker is bundled first
- * and embedded in the page script, which starts it from a blob: URL; the page
- * loads nothing from the network.
+ * (with the library's view tag worker embedded in it) and embedded in the page
+ * script, which starts it from a blob: URL; the page loads nothing from the
+ * network.
  *
  * Output:
  *   blue_modules/neurai/privacy/hostHtml.generated.ts  (imported by the app)
@@ -33,7 +34,14 @@ const common = {
   logLevel: 'warning',
 };
 
-const worker = await build({ ...common, entryPoints: [join(root, 'privacy-host/worker.ts')] });
+// The view tag worker is embedded in the pool worker, which starts a few of them
+// from a blob: URL while older pool history is searched for the wallet's notes.
+const viewTag = await build({ ...common, stdin: { contents: "import '@neuraiproject/neurai-privacy/view-tag-worker';", resolveDir: root } });
+const worker = await build({
+  ...common,
+  entryPoints: [join(root, 'privacy-host/worker.ts')],
+  define: { __PRIVACY_VIEW_TAG_SOURCE__: JSON.stringify(viewTag.outputFiles[0].text) },
+});
 const workerSource = worker.outputFiles[0].text;
 
 const page = await build({

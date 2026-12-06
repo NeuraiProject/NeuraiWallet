@@ -151,6 +151,30 @@ describe.each(['ios-rename', 'android-rename', 'android-copy'] as const)('H22 ·
     }
   });
 
+  it('removes an entry for good, also one whose last write died at any step', async () => {
+    expect(await store().compareAndSwap(KEY, null, REV1)).toBe(true);
+    await store().remove(KEY);
+    expect(await store().read(KEY)).toBeNull();
+    expect([...files.keys()]).toEqual([]);
+    await store().remove(KEY); // nothing left to remove
+
+    const total = await stepsOfOneWrite();
+    for (let crashAt = 1; crashAt <= total; crashAt++) {
+      files.clear();
+      restart();
+      await store().compareAndSwap(KEY, null, REV1);
+      fs.step = 0;
+      fs.crashAt = crashAt;
+      await expect(store().compareAndSwap(KEY, REV1, REV2)).rejects.toThrow(Crash);
+      restart();
+      await store().remove(KEY);
+      // No file left beside it brings the entry back on the next launch.
+      restart();
+      expect(await store().read(KEY)).toBeNull();
+      expect([...files.keys()]).toEqual([]);
+    }
+  });
+
   it('rolls a first revision that never committed back to nothing', async () => {
     fs.crashAt = 6; // inside the install of the very first revision
     await expect(store().compareAndSwap(KEY, null, REV1)).rejects.toThrow(Crash);

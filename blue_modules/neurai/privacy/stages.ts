@@ -14,10 +14,22 @@ export interface StageLabels {
   witness: string;
   proving: string;
   verifyingProof: string;
+  /** The sealed pool history, part by part. */
+  history: string;
+  /** The search for this wallet's notes in older pool history. */
+  detecting: string;
+  spends: string;
+  reorganized: string;
 }
 
 export function shortStage(message: string, labels: StageLabels): string {
   let m: RegExpMatchArray | null;
+  if ((m = message.match(/^Reading the sealed C[67] pool history: part (\d+) of (\d+)/))) return `${labels.history} ${m[1]}/${m[2]}`;
+  if ((m = message.match(/^Looking for this wallet's notes in older pool history: part (\d+) of (\d+)/)))
+    return `${labels.detecting} ${m[1]}/${m[2]}`;
+  if (/^Verifying the spends of the pool/.test(message)) return labels.spends;
+  if (/^The chain changed/.test(message)) return labels.reorganized;
+  if (/^Sealing C[67] pool history part/.test(message)) return labels.saving;
   if ((m = message.match(/^Checking pool operation at block (\d+) \(chain snapshot (\d+)\)/))) return `${labels.syncing} ${m[1]}/${m[2]}`;
   if ((m = message.match(/^Reading C[67] block (\d+) \/ (\d+)/))) return `${labels.syncing} ${m[1]}/${m[2]}`;
   if ((m = message.match(/^(?:Resumed saved C[67] state|Replaying saved pool operations) through block (\d+)/)))
