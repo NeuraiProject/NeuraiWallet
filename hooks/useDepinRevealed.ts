@@ -10,7 +10,9 @@
  */
 import { useEffect, useState } from 'react';
 
+import { getDepinRpcConfig } from '../blue_modules/neurai';
 import { deriveDepinChatIdentity, isDepinChatSupportedNetwork } from '../blue_modules/neurai/depinChatIdentity';
+import { pinnedPoolMode, type DepinPoolMode } from '../blue_modules/neurai/depinPool';
 import { ensureRevealed, isKnownRevealed, subscribeRevealed } from '../blue_modules/neurai/depinRevealed';
 import { isNeuraiWallet } from '../class/wallets/is-neurai-wallet';
 import { NeuraiHardwareWallet } from '../class/wallets/neurai-hardware-wallet';
@@ -44,10 +46,19 @@ function depinAddressFor(wallet: TWallet): string | null {
   return address;
 }
 
+/**
+ * The mode the badge asks about: the pinned pool's, once the chat has met it.
+ * Before that, PQ wallets can only use a PQ pool, and the rest keep the
+ * classic answer they always had.
+ */
+function fallbackMode(wallet: TWallet | null): DepinPoolMode {
+  return wallet && isNeuraiWallet(wallet) && wallet.network === 'xna-pq-test' ? 'pq' : 'classic';
+}
+
 export function useDepinRevealed(params: { enabled: boolean; wallet: TWallet | null }): boolean {
   const { enabled, wallet } = params;
   const walletID = wallet?.getID() ?? '';
-  const [revealedState, setRevealedState] = useState(() => (walletID ? isKnownRevealed(walletID) : false));
+  const [revealedState, setRevealedState] = useState(() => (walletID ? isKnownRevealed(walletID, fallbackMode(wallet)) : false));
 
   useEffect(() => {
     if (!enabled || !wallet || !isNeuraiWallet(wallet)) {
@@ -58,22 +69,33 @@ export function useDepinRevealed(params: { enabled: boolean; wallet: TWallet | n
     const network = wallet.getNeuraiNetwork();
     let cancelled = false;
     let interval: ReturnType<typeof setInterval> | undefined;
+    let mode = fallbackMode(wallet);
 
     const sync = () => {
-      if (!cancelled) setRevealedState(isKnownRevealed(id));
+      if (!cancelled) setRevealedState(isKnownRevealed(id, mode));
     };
-    const tick = () => {
-      // Settled already (by the chat, or a previous tick): nothing to derive.
-      if (isKnownRevealed(id)) return sync();
-      ensureRevealed(id, depinAddressFor(wallet), network).then(sync);
-    };
+    // The pin is one storage read: the badge follows the pool's mode at once.
+    const resolveMode = () =>
+      pinnedPoolMode(network, getDepinRpcConfig(network).url)
+        .catch(() => null)
+        .then(pinned => {
+          mode = pinned ?? fallbackMode(wallet);
+          sync();
+        });
+    const tick = () =>
+      resolveMode().then(() => {
+        // Settled already (by the chat, or a previous tick): nothing to derive.
+        if (cancelled || isKnownRevealed(id, mode)) return sync();
+        return ensureRevealed(id, depinAddressFor(wallet), network, mode).then(sync);
+      });
 
     sync();
+    resolveMode();
     // Key derivation is the expensive part: keep it out of the launch.
     const timer = setTimeout(() => {
       if (cancelled) return;
       tick();
-      if (!isKnownRevealed(id)) interval = setInterval(tick, RECHECK_MS);
+      if (!isKnownRevealed(id, mode)) interval = setInterval(tick, RECHECK_MS);
     }, FIRST_CHECK_DELAY_MS);
     // The chat settles the answer too (and is the only path for hardware
     // wallets); reflect it without waiting for the next tick.

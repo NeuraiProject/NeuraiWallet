@@ -1,5 +1,5 @@
 /**
- * Authenticated receive under RPC 6.
+ * Authenticated receive, in either pool mode (RPC 6 or RPC 7).
  *
  * The old call was `depinreceivemsg(token, address, timestamp)` and the node
  * refuses it outright: reading a holder's messages now requires proving control
@@ -17,9 +17,10 @@
  * only owns the chaining and the expiry policy, which is what the app has to
  * get right.
  */
-import { receiveDepinMessages, requestDepinChallenge, depinNetwork, type DepinIdentity, type DepinSequenceCursor } from './depinMsg';
+import { receiveDepinMessages, requestDepinChallenge, depinNetwork, type DepinSequenceCursor } from './depinMsg';
 import { createDepinRpc, type RawRpcCall } from './depinRpcAdapter';
-import type { VerifiedPool } from './depinPool';
+import { adoptContext, poolIdOf, type VerifiedPool } from './depinPoolView';
+import type { DepinChatSigner } from './depinChatSigner';
 
 /**
  * A challenge plus when it stops being usable.
@@ -58,13 +59,14 @@ export interface DepinReceivePage {
  */
 function challengeContext(pool: VerifiedPool, token: string, address: string): string {
   const c = pool.context;
-  return [pool.pin.serviceId, c.network, c.pool_pubkey, c.pool_root, c.instance_id, c.membership_revision, token, address].join('|');
+  return [pool.pin.serviceId, c.network, poolIdOf(c), c.pool_root, c.instance_id, c.membership_revision, token, address].join('|');
 }
 
 /** One bounded recovery for a read. Writes are never replayed here. */
 export async function receiveDepinPage(params: {
   call: RawRpcCall;
-  identity: DepinIdentity;
+  /** Classic signer, or a PQ-mode reader with its reception key (see depinChatSigner). */
+  identity: DepinChatSigner;
   token: string;
   pool: VerifiedPool;
   network: string;
@@ -93,7 +95,7 @@ export async function receiveDepinPage(params: {
           token: params.token,
           type: 'receive',
         });
-        pool.context = issued.context;
+        adoptContext(pool, issued.context);
         challenge = issued.challenge;
       }
       const result = await receiveDepinMessages({
@@ -106,8 +108,8 @@ export async function receiveDepinPage(params: {
         cursor,
         limit: params.limit ?? 100,
       });
-      if (!result.cursor) throw new Error('RPC 6 sequence cursor is missing');
-      pool.context = result.context;
+      if (!result.cursor) throw new Error('DePIN sequence cursor is missing');
+      adoptContext(pool, result.context);
       return {
         messages: result.messages as unknown as Array<Record<string, unknown>>,
         hasMore: result.hasMore === true,
@@ -187,7 +189,7 @@ export function readableMessages(entries: Array<Record<string, unknown>>): Depin
 }
 
 /**
- * Turns the node's RPC-6 receive rejections into something actionable.
+ * Turns the node's receive rejections into something actionable.
  *
  * These are not transient RPC noise: they describe a state the wallet is in and
  * cannot poll its way out of, so showing the raw message just leaves the user

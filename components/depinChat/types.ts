@@ -29,4 +29,6 @@ export interface DepinServerInfo {
   maxmessagesize?: number;
   messageexpiryhours?: number;
   maxpoolsizemb?: number;
+  /** 'classic' (RPC 6) or 'pq' (RPC 7, ML-KEM-768). */
+  mode?: 'classic' | 'pq';
 }

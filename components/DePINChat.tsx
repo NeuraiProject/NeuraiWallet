@@ -9,9 +9,12 @@
  * `useDePINChat` hook, drawn by `DepinMessageList`.
  *
  * The gear button opens `DepinRpcEdit`: the wallet's WSS service, or one for
- * DePIN alone. To receive group messages the address's public key must be
- * on-chain, so when it isn't we offer a "reveal" action that burns a little
- * XNA from the DePIN address (mirrors the web wallet).
+ * DePIN alone. To receive messages, the key others encrypt to must be on
+ * chain: in a classic pool the address's public key, offered as a "reveal"
+ * that burns a little XNA from the DePIN address (mirrors the web wallet); in
+ * a post-quantum pool its ML-KEM-768 reception key, registered for the fee
+ * alone. A server whose identity or mode changed is held until the user
+ * accepts it.
  *
  * Mirrors the Neurai web wallet's `Chat.tsx` / `useDePINChat.ts`.
  */
@@ -48,6 +51,7 @@ import DepinChatConversationPanel from './depinChat/DepinChatConversationPanel';
 import DepinChatInfoModal from './depinChat/DepinChatInfoModal';
 import DepinChatRevealBanner from './depinChat/DepinChatRevealBanner';
 import DepinChatTokenSections, { type DepinSection } from './depinChat/DepinChatTokenSections';
+import DepinPoolChangedCard from './depinChat/DepinPoolChangedCard';
 import { addressTag } from './depinChat/DepinUI';
 import type { DePINChatHandle, DePINChatProps } from './depinChat/types';
 import Icon, { type MaterialIconName } from './Icon';
@@ -79,14 +83,29 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
     const deviceId = useDepinChatDeviceIdentity({ enabled: supported && isHardware, network: chainType as DepinChatNetwork });
     const identity = isHardware ? deviceId.identity : mnemonicIdentity;
 
-    const { chatAssets, depinBalance, depinIncoming, getBackend, loadingAssets, pubkeyRevealed, refreshServerInfo, rpc, serverInfo } =
-      useDepinChatSetup({
-        identity,
-        knownRevealed: isKnownRevealed(walletID),
-        network,
-        supported,
-        paused,
-      });
+    const isKnownRegistered = useCallback((mode: 'classic' | 'pq') => isKnownRevealed(walletID, mode), [walletID]);
+    const {
+      acceptPinChange,
+      chatAssets,
+      conflict,
+      depinBalance,
+      depinIncoming,
+      getBackend,
+      kemMismatch,
+      loadingAssets,
+      pinChange,
+      poolMode,
+      registered,
+      refreshServerInfo,
+      rpc,
+      serverInfo,
+    } = useDepinChatSetup({
+      identity,
+      isKnownRegistered,
+      network,
+      supported,
+      paused,
+    });
     const {
       refreshRecipients,
       recipientList,
@@ -108,15 +127,15 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
     // experimental IoT area.
     const [activeSection, setActiveSection] = useState<DepinSection>('chat');
     const [showInfo, setShowInfo] = useState(false);
-    // A reveal is permanent: settle it for the wallet card's badge and for the
-    // next chat open, which then skips the pubkey poll entirely.
+    // A reveal, and a registration, is permanent: settle it for the wallet
+    // card's badge and for the next chat open, which then skips the poll.
     useEffect(() => {
-      if (pubkeyRevealed === true) markRevealed(walletID);
-    }, [pubkeyRevealed, walletID]);
+      if (registered === true && poolMode) markRevealed(walletID, poolMode);
+    }, [registered, poolMode, walletID]);
 
     const lastKnownReady = useDepinChatReadyState({
       identity,
-      pubkeyRevealed,
+      registered,
       serverInfo,
     });
 
@@ -130,6 +149,7 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
       identity,
       network,
       rpc,
+      mode: poolMode,
       wallet: neurai,
       device: isHardware ? deviceId.device : null,
     });
@@ -352,30 +372,43 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
       serverInfo == null ? null : !!serverInfo.enabled && serverTokenNorm === name.replace(/^&/, '').toUpperCase();
     // Until both checks have answered, the remembered state stands in, so the
     // status doesn't flash "not ready" on every entry.
-    const readyKnown = serverInfo != null && pubkeyRevealed != null;
+    const readyKnown = serverInfo != null && registered != null;
     // Kept from an older version and refused by the current policy: DePIN
     // talks to no server until the user changes it.
     const incompatibleServer = getIncompatibleDepinServer(network);
     const readiness: DepinReadiness = incompatibleServer
       ? 'server_incompatible'
-      : readyKnown
-        ? pubkeyRevealed === false
-          ? 'needs_reveal'
-          : serverInfo.enabled !== true
-            ? 'server_off'
-            : 'ready'
-        : lastKnownReady
-          ? 'ready'
-          : 'checking';
+      : pinChange
+        ? 'pool_changed'
+        : conflict
+          ? 'mode_unsupported'
+          : kemMismatch
+            ? 'kem_mismatch'
+            : readyKnown
+              ? registered === false
+                ? poolMode === 'pq'
+                  ? 'needs_kem'
+                  : 'needs_reveal'
+                : serverInfo.enabled !== true
+                  ? 'server_off'
+                  : 'ready'
+              : lastKnownReady
+                ? 'ready'
+                : 'checking';
     const revealProps = {
       depinBalance,
       depinIncoming,
       onFund: goFundDepinAddress,
       onReveal: handleReveal,
-      pubkeyRevealed,
+      // Nothing to publish while the server is held (changed identity) or unusable.
+      registered: conflict || pinChange ? null : registered,
+      mode: poolMode,
+      mismatch: !conflict && !pinChange && kemMismatch,
       revealPending,
       revealing,
     };
+    const conflictText =
+      conflict === 'classic_rejects_pq' ? loc.depin.mode_classic_rejects_pq : conflict === 'device_pq' ? loc.depin.mode_device_pq : null;
 
     // No token selected yet — the section page: the DePIN card (status and
     // server), what is still missing to receive, then the chat tokens, the IoT
@@ -398,6 +431,13 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
               <SettingsButton title={loc.depin.server_change} icon="dns" onPress={openServer} testID="DepinServerChange" />
             </View>
           ) : null}
+          {pinChange ? <DepinPoolChangedCard change={pinChange} onTrust={acceptPinChange} onOpenServer={openServer} /> : null}
+          {conflictText && !pinChange ? (
+            <View style={styles.serverNotice}>
+              <ConnectNoticeCard tone="warn" text={conflictText} testID="DepinModeUnsupported" />
+              <SettingsButton title={loc.depin.server_change} icon="dns" onPress={openServer} testID="DepinModeServerChange" />
+            </View>
+          ) : null}
           <DepinChatRevealBanner {...revealProps} />
           <DepinChatTokenSections
             activeSection={activeSection}
@@ -415,9 +455,10 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
     }
 
     const privateTabs = Array.from(privateConversations.values()).sort((a, b) => b.lastMessageTime - a.lastMessageTime);
-    // Holders you could start a private chat with: pubkey on-chain (required for
-    // encryption) and no conversation open yet. Yourself is listed as notes.
-    const holderContacts = recipientList.filter(r => r.pubkey && !privateConversations.has(r.address));
+    // Holders you could start a private chat with: a key to encrypt to (revealed
+    // pubkey, or registered reception key) and no conversation open yet.
+    // Yourself is listed as notes.
+    const holderContacts = recipientList.filter(r => (r.pubkey || r.keyId) && !privateConversations.has(r.address));
     const isGroup = activeTab === 'group';
     const title = isGroup ? selectedAsset : activeTab === identity.address ? loc.depin.contacts_me : addressTag(activeTab);
     const subtitle = isGroup

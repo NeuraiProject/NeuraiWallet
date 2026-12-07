@@ -38,6 +38,10 @@ const DepinChatInfoModal = ({
   const p = useSettingsPalette();
   const rows = (
     [
+      [
+        loc.depin.info_mode,
+        serverInfo?.mode === 'pq' ? loc.depin.info_mode_pq : serverInfo?.mode === 'classic' ? loc.depin.info_mode_classic : null,
+      ],
       [loc.depin.info_ttl, serverInfo?.messageexpiryhours != null ? `${serverInfo.messageexpiryhours} h` : null],
       [loc.depin.info_max_pool, serverInfo?.maxpoolsizemb != null ? `${serverInfo.maxpoolsizemb} MB` : null],
       [loc.depin.info_max_msg_size, serverInfo?.maxmessagesize != null ? `${serverInfo.maxmessagesize} B` : null],

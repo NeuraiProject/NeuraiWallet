@@ -47,7 +47,7 @@ describe('useDepinChatSetup · the DePIN server changed while the chat is mounte
     await setDepinWssOverride('testnet', 'wss://old-node.example/push');
     // Paused and already revealed: nothing runs on its own, only the calls below.
     const { result } = renderHook(() =>
-      useDepinChatSetup({ identity: null, network: 'testnet', supported: true, knownRevealed: true, paused: true }),
+      useDepinChatSetup({ identity: null, network: 'testnet', supported: true, isKnownRegistered: () => true, paused: true }),
     );
 
     await result.current.rpc!('getpubkey', ['address']).catch(() => undefined);

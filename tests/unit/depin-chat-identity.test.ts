@@ -12,9 +12,8 @@ for (const network of ['xna', 'xna-test', 'xna-ecdsa', 'xna-ecdsa-test'] as cons
     expect((await sdk.decodeDepinAddress(identity.address)).type).toBe(network.includes('ecdsa') ? 'ecdsa' : 'legacy');
   });
 }
-test.each(['xna-pq', 'xna-pq-test'])('%s remains outside the supported chat families', (network) =>
-  expect(isDepinChatSupportedNetwork(network)).toBe(false),
-);
+// Mainnet PQ wallets wait for the network upgrade; testnet PQ wallets are covered in depin-pq.test.ts.
+test('xna-pq remains outside the supported chat families', () => expect(isDepinChatSupportedNetwork('xna-pq')).toBe(false));
 test('an ECDSA key can explicitly use its Legacy alias when that address owns the permission', async () => {
   const identity = deriveDepinChatIdentity({ network: 'xna-ecdsa-test', mnemonic });
   const alias = await sdk.base58CheckEncode(127, await sdk.hash160(sdk.hexToBytes(identity.publicKey)));

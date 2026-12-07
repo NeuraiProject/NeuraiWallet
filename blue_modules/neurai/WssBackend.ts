@@ -28,6 +28,8 @@ const DEPIN_METHODS: Record<string, string> = {
   depinsubmitmsg: 'depin.submit_msg',
   depinlistsections: 'depin.sections',
   depinclearmsg: 'depin.clear_msg',
+  // PQ pools only (RPC 7): the registered reception keys of the recipients.
+  depingetkemkeys: 'depin.kem_keys',
 };
 
 const WIRE_PROTOCOL = 'wss';

@@ -11,6 +11,7 @@ let endpoint = 'https://hook.test.invalid';
 jest.mock('../../blue_modules/neurai/depinRpcOverrides', () => ({ getDepinRpcConfig: () => ({ url: endpoint }) }));
 const mnemonicIdentity = (node: Awaited<ReturnType<typeof fakePool>>) => ({
   address: node.legacy.address,
+  family: 'legacy' as const,
   publicKey: node.legacy.publicKey,
   wif: '77'.repeat(32),
   path: "m/44'/1'/100'/0/0",

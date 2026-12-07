@@ -16,12 +16,13 @@ import { InteractionManager } from 'react-native';
 import NeuraiJsWallet from '@neuraiproject/neurai-jswallet';
 import NeuraiKey, { type HDKey } from '@neuraiproject/neurai-key';
 import { getHistory } from '@neuraiproject/neurai-history-list';
-import { parseRawSats, parseMoneySats, satsToXna, amountFromInput } from '../../blue_modules/neurai/amounts';
+import { parseRawSats, parseMoneySats, satsToXna, amountFromInput, xnaToSats } from '../../blue_modules/neurai/amounts';
 import type { AddressDelta } from '../../blue_modules/neurai/NeuraiBackend';
 import {
   computeTxid,
   createPaymentTransaction,
   createStandardAssetTransferTransaction,
+  createUnsignedTransaction,
   decimalToSatoshis,
   decodeAddress,
   encodeDestinationScript,
@@ -30,7 +31,7 @@ import {
 } from '@neuraiproject/neurai-create-transaction';
 
 import { markerForChain } from '../../blue_modules/neurai/assetMarker';
-import { sign as signNeuraiTransaction } from '@neuraiproject/neurai-sign-transaction';
+import { estimateVirtualSize, sign as signNeuraiTransaction } from '@neuraiproject/neurai-sign-transaction';
 import { checkCode, createOutputs, decodeWIF, type DerivedOutput } from '@neuraiproject/neurai-silent-payments';
 import type { NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native';
 import * as bitcoin from 'bitcoinjs-lib';
@@ -2302,6 +2303,69 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     if (!signedHex) throw new Error('Failed to sign the DePIN reveal transaction');
 
     return { signedHex, feeSats, changeSats };
+  }
+
+  /**
+   * Build + sign the NKEM registration of the DePIN chat address's reception
+   * key (PQ mode). The shape is a consensus template the node checks: exactly
+   * one input spending plain XNA from the address's exact script, signed
+   * SIGHASH_ALL; output 0 back to that same script (the coin minus the fee);
+   * output 1 the zero-value `NKEM` script. Like the node's
+   * `depinpublishkemkey`, the address's largest coin pays. Nothing is burnt:
+   * the registration costs only its fee.
+   *
+   * The chat address lives outside the engine's derivation window, so its key
+   * material comes from the DePIN identity: a WIF for Legacy and strict ECDSA,
+   * the ML-DSA-44 seed and key for strict PQ. Broadcasting is left to the caller.
+   */
+  async buildDepinKemRegistrationTransaction(opts: {
+    depinAddress: string;
+    signer: { wif: string } | { seedKey: string; publicKey: string };
+    utxos: SpendableUtxo[];
+    /** Hex output script from the SDK's `buildNkemScript`. */
+    nkemScript: string;
+  }): Promise<{ signedHex: string; feeSats: bigint }> {
+    const { depinAddress, signer, nkemScript } = opts;
+    if (!/^6a4da604/i.test(nkemScript)) throw new Error('Not an NKEM registration script');
+    const script = Buffer.from(encodeDestinationScript(depinAddress)).toString('hex');
+    const coins = opts.utxos
+      .filter(u => (u.assetName === 'XNA' || !u.assetName) && u.satoshis > 0 && u.address === depinAddress)
+      .map(u => ({ ...u, script: (u.script || script).toLowerCase() }));
+    if (coins.length === 0) throw new Error('No spendable XNA at the DePIN address');
+    const coin = coins.reduce((best, u) => (u.satoshis > best.satoshis ? u : best));
+    // The template takes the address's own script only, not an asset-wrapped one.
+    if (coin.script !== script) throw new Error('The DePIN coin is not plain XNA at the DePIN address');
+
+    const build = (changeSats: bigint) =>
+      createUnsignedTransaction({
+        version: 2,
+        inputs: [{ txid: coin.txid, vout: coin.outputIndex }],
+        outputs: [
+          { valueSats: changeSats, scriptPubKeyHex: script },
+          { valueSats: 0n, scriptPubKeyHex: nkemScript.toLowerCase() },
+        ],
+      });
+    const signerNetwork = signerNetworkFor(this.getEngineNetwork());
+    const prevouts = [coin] as unknown as Parameters<typeof estimateVirtualSize>[2];
+    const vbytes = estimateVirtualSize(signerNetwork, build(coin.satoshis), prevouts);
+    const feeRateXnaPerKb = await this.estimateFeeRate();
+    const feeSats = (BigInt(vbytes) * xnaToSats(String(feeRateXnaPerKb)) + 999n) / 1000n;
+    const changeSats = coin.satoshis - feeSats;
+    if (changeSats < dustThresholdSats(depinAddress)) {
+      throw new Error(
+        `Insufficient funds: the largest coin of the DePIN address (${satsToXna(coin.satoshis)} XNA) does not cover the fee (${satsToXna(feeSats)} XNA)`,
+      );
+    }
+
+    const key = 'wif' in signer ? signer.wif : { seedKey: signer.seedKey, publicKey: signer.publicKey };
+    const signedHex = signNeuraiTransaction(
+      signerNetwork,
+      build(changeSats),
+      [coin] as unknown as Parameters<typeof signNeuraiTransaction>[2],
+      { [depinAddress]: key } as Parameters<typeof signNeuraiTransaction>[3],
+    );
+    if (!signedHex) throw new Error('Failed to sign the reception key registration');
+    return { signedHex, feeSats };
   }
 
   /**

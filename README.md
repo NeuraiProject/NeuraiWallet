@@ -93,7 +93,7 @@ discarded on load (`AbstractNeuraiWallet.fromJson`, `blue_modules/neurai/testnet
 
 ECDSA and PQ wallets can only be created on testnet for now: the node accepts witness v3 and v2
 outputs only where those families are active, so the mainnet options stay disabled until then.
-ECDSA wallets use ordinary compressed secp256k1 keys. DePIN RPC 6 supports both Legacy and strict ECDSA chat identities; PQ messaging remains deferred.
+ECDSA wallets use ordinary compressed secp256k1 keys. DePIN chat supports Legacy and strict ECDSA identities in both pool modes, and strict PQ identities (testnet) in the post-quantum mode.
 
 Balances, history, UTXOs and broadcast go through `neurai-wallet-services` over WSS by default
 (`blue_modules/neurai/WssBackend.ts`), with a JSON-RPC backend as an explicit fallback
@@ -103,17 +103,22 @@ Balances, history, UTXOs and broadcast go through `neurai-wallet-services` over 
 
 Neurai's DePIN assets (`&NAME`) carry a chat: holders of the same token can message each other
 end to end encrypted, relayed by a DePIN-enabled Neurai node rather than by a server of ours.
-The app derives a dedicated account-100 chat identity: `m/44'/coin'/100'/0/0` for Legacy wallets and `m/84'/coin'/100'/0/0` for ECDSA wallets. The selected exact address is passed to neurai-depin-msg 5.x; a key is not silently changed to its Legacy alias.
+The app derives a dedicated account-100 chat identity: `m/44'/coin'/100'/0/0` for Legacy wallets, `m/84'/coin'/100'/0/0` for ECDSA wallets and `m_pq/100'/coin'/100'/0'/0'` (strict PQ, `tpq1z…`) for testnet PQ wallets. The selected exact address is passed to neurai-depin-msg 6.x; a key is not silently changed to its Legacy alias. Mainnet PQ wallets have no chat until the network upgrade accepts strict PQ addresses and reception key registrations there.
 
-Requests use DePIN RPC 6 with ECIES format-3 envelopes over the WSS service (the wallet's, or one set for DePIN alone; a plain `ws://` server is accepted only at a 192.168.0.x or 192.168.1.x address on the local network, the same hosts Android lets through without TLS). Bootstrap pins the expected genesis, pool key and root. Every addressed call signs all arguments and the verified instance/membership context; replies are authenticated against the locally computed request hash before decryption. The WSS backend includes `depin.receive_seq` and serializes cursor integers exactly.
+A pool runs one of two modes, and the wallet follows the one it pins:
+
+* **Classic** (RPC 6, ECIES format 3): Legacy and strict ECDSA members, whose revealed public keys the messages are encrypted to.
+* **Post-quantum** (RPC 7, ML-KEM-768 envelope format 4): members of the three families, each with a reception key registered on chain (`NKEM`). The key is the receive/v1 key derived from the wallet words (BIP39 seed, then HKDF-SHA512 bound to the network and the address), so the same words give the same key in any client; its secret half stays in memory. Authenticated requests travel sealed to the pool's transport key.
+
+Requests go over the WSS service (the wallet's, or one set for DePIN alone; a plain `ws://` server is accepted only at a 192.168.0.x or 192.168.1.x address on the local network, the same hosts Android lets through without TLS). Bootstrap pins the expected genesis, root and pool identity: the pool key in the classic mode, the pool address in the post-quantum mode. A server that presents another identity, or switches mode, is held: nothing is read or sent, and the DePIN section shows both fingerprints until the user trusts the new identity (exactly the one shown) or changes the server. Every addressed call signs all arguments and the verified instance/membership context; replies are authenticated against the locally computed request hash before decryption. The WSS backend includes `depin.receive_seq` and serializes cursor integers exactly.
 
 Reads use admission sequences instead of sender timestamps/hashes. The full cursor is kept with its decrypted history in memory, scoped to the endpoint/address/token. Nonces cannot cross an instance/revision, address or scope. Membership changes refresh recipients and renew challenges; a read has one bounded recovery attempt. A changed stream restarts pagination with hash deduplication. Late messages with old sender timestamps are not skipped, and bounded page loops continue on the next poll.
 
 The recipient picker reads a verified directory. Private messages select the exact recipient plus the sender, including ECDSA destinations, even if the complete group is larger than a single message allows. Group limits and complete-directory requirements are enforced locally. Group sends rebuild once only after an authenticated membership/recipient rejection; an ambiguous submission result is never retried automatically. The existing independent recipient audit remains advisory; a pool signature is not independent proof of asset ownership.
 
-A one-tap reveal spends from the chat identity to publish its key. Settings select the wallet service endpoint. PQ messaging is not enabled. Hardware (ESP32) messaging needs firmware with DePIN RPC 6 / format 3; older firmware is reported as unsupported instead of falling back to obsolete reads.
+To receive, the chat identity publishes the key others encrypt to, with one tap. In a classic pool, a reveal spends a small burn from the chat address. In a post-quantum pool, the `NKEM` registration follows the consensus template: one input from the chat address's largest coin (SIGHASH_ALL), output 0 back to the same address minus the fee, output 1 the zero-value `NKEM` script; it costs only the fee. An address keeps its first registration for life, so a key registered from other words is reported, not replaced. Settings select the wallet service endpoint. Hardware (ESP32) messaging needs firmware with DePIN RPC 6 / format 3, and only in classic pools; older firmware is reported as unsupported instead of falling back to obsolete reads.
 
-The published `@neuraiproject/neurai-rpc@0.10.0` and `@neuraiproject/neurai-depin-msg@5.0.0` are installed from npm. Exact versions and registry integrity are pinned in `package-lock.json`.
+The published `@neuraiproject/neurai-rpc@0.10.0` and `@neuraiproject/neurai-depin-msg@6.0.0` are installed from npm. Exact versions and registry integrity are pinned in `package-lock.json`.
 
 ## Neurai Connect
 

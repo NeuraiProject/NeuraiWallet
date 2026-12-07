@@ -1,7 +1,10 @@
 /**
- * The step left before the chat can receive: publishing the DePIN address's
- * public key with a small burn. Says what is missing (funds, funds on their
- * way, the reveal itself) and offers the one action that moves it forward.
+ * The step left before the chat can receive: publishing the key others encrypt
+ * to. A classic pool needs the DePIN address's public key, revealed with a
+ * small burn; a PQ pool needs its ML-KEM-768 reception key, registered on chain
+ * for the fee alone. Says what is missing (funds, funds on their way, the
+ * publication itself) and offers the one action that moves it forward. A
+ * reception key registered from other words is final: it is shown, not fixed.
  */
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -17,7 +20,12 @@ interface DepinChatRevealBannerProps {
   depinIncoming: number;
   onFund: () => void;
   onReveal: () => void;
-  pubkeyRevealed: boolean | null;
+  /** The key is published: nothing to show. Null while unknown. */
+  registered: boolean | null;
+  /** Mode of the verified pool; null until it answers. */
+  mode: 'classic' | 'pq' | null;
+  /** PQ mode: another reception key was registered first for this address. */
+  mismatch?: boolean;
   revealPending: boolean;
   revealing: boolean;
   /** Inside the conversation: tighter, under the header. */
@@ -29,23 +37,53 @@ const DepinChatRevealBanner = ({
   depinIncoming,
   onFund,
   onReveal,
-  pubkeyRevealed,
+  registered,
+  mode,
+  mismatch = false,
   revealPending,
   revealing,
   compact,
 }: DepinChatRevealBannerProps) => {
   const p = useSettingsPalette();
-  if (pubkeyRevealed !== false) return null;
+  if (!mode || (registered !== false && !mismatch)) return null;
+  const pq = mode === 'pq';
 
+  if (mismatch) {
+    return (
+      <View
+        style={[styles.banner, compact && styles.compact, { backgroundColor: p.fail.bg, borderColor: p.warnBorder }]}
+        accessibilityLiveRegion="polite"
+        testID="DepinKemMismatch"
+      >
+        <View style={styles.head}>
+          <View style={[styles.icon, { backgroundColor: p.warnIconBg }]}>
+            <Icon name="key-off" type="material" size={20} color={p.fail.fg} />
+          </View>
+          <View style={styles.texts}>
+            <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">
+              {loc.depin.kem_mismatch_title}
+            </Text>
+            <Text style={[styles.desc, { color: p.muted }]}>{loc.depin.kem_mismatch}</Text>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  // A registration only pays its fee, but the same amount keeps the fee comfortably covered.
   const needsFunding = depinBalance !== null && depinBalance < REVEAL_AMOUNT_XNA;
-  // Enough is on its way: the reveal can only spend it once it is confirmed.
+  // Enough is on its way: the publication can only spend it once it is confirmed.
   const fundsArriving = needsFunding && depinBalance + depinIncoming >= REVEAL_AMOUNT_XNA;
   const description = fundsArriving
-    ? loc.formatString(loc.depin.reveal_funds_arriving, { amount: Number(depinIncoming.toFixed(8)), ticker: 'XNA' })
-    : loc.formatString(needsFunding ? loc.depin.reveal_need_funds : loc.depin.reveal_desc, {
-        amount: needsFunding ? FUND_AMOUNT_XNA : REVEAL_AMOUNT_XNA,
+    ? loc.formatString(pq ? loc.depin.kem_funds_arriving : loc.depin.reveal_funds_arriving, {
+        amount: Number(depinIncoming.toFixed(8)),
         ticker: 'XNA',
-      });
+      })
+    : needsFunding
+      ? loc.formatString(pq ? loc.depin.kem_need_funds : loc.depin.reveal_need_funds, { amount: FUND_AMOUNT_XNA, ticker: 'XNA' })
+      : pq
+        ? loc.depin.kem_desc
+        : loc.formatString(loc.depin.reveal_desc, { amount: REVEAL_AMOUNT_XNA, ticker: 'XNA' });
 
   return (
     <View
@@ -59,7 +97,7 @@ const DepinChatRevealBanner = ({
         </View>
         <View style={styles.texts}>
           <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">
-            {loc.depin.reveal_title}
+            {pq ? loc.depin.kem_title : loc.depin.reveal_title}
           </Text>
           <Text style={[styles.desc, { color: p.muted }]}>{description}</Text>
         </View>
@@ -77,14 +115,18 @@ const DepinChatRevealBanner = ({
         <SettingsButton
           title={
             revealPending
-              ? loc.depin.reveal_waiting
-              : (loc.formatString(loc.depin.reveal_button, { amount: REVEAL_AMOUNT_XNA, ticker: 'XNA' }) as string)
+              ? pq
+                ? loc.depin.kem_waiting
+                : loc.depin.reveal_waiting
+              : pq
+                ? loc.depin.kem_button
+                : (loc.formatString(loc.depin.reveal_button, { amount: REVEAL_AMOUNT_XNA, ticker: 'XNA' }) as string)
           }
           onPress={onReveal}
           disabled={revealPending}
           loading={revealing}
-          icon={revealPending ? 'schedule' : 'local-fire-department'}
-          testID="DepinRevealPubkey"
+          icon={revealPending ? 'schedule' : pq ? 'key' : 'local-fire-department'}
+          testID={pq ? 'DepinPublishKemKey' : 'DepinRevealPubkey'}
         />
       )}
     </View>

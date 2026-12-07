@@ -1,7 +1,7 @@
 /** RPC 6 / ECIES format 3 fake pool with deterministic, unfunded test identities. No network connections. */
 import { stringifyRpcJson } from '@neuraiproject/neurai-rpc';
 import { getVerifiedPool } from '../../../blue_modules/neurai/depinPool';
-import type { VerifiedPool } from '../../../blue_modules/neurai/depinPool';
+import type { VerifiedPoolClassic } from '../../../blue_modules/neurai/depinPool';
 import type { SenderIdentity, DepinRpcContext, DepinRpcRequest, ReceivedDepinMessage } from '@neuraiproject/neurai-depin-msg';
 export const sdk: typeof import('@neuraiproject/neurai-depin-msg') = require('@neuraiproject/neurai-depin-msg');
 const POOL_KEY = '66'.repeat(32);
@@ -184,7 +184,8 @@ export async function fakePool(
     }
     throw new Error('Unsupported fake pool method ' + method);
   });
-  const verified = (): Promise<VerifiedPool> => getVerifiedPool({ call, network: 'testnet', url });
+  // A classic pool: the device path and the RPC 6 flows take this narrowed type.
+  const verified = async (): Promise<VerifiedPoolClassic> => (await getVerifiedPool({ call, network: 'testnet', url })) as VerifiedPoolClassic;
   return {
     pool,
     legacy,

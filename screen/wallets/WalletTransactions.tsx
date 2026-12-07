@@ -98,7 +98,7 @@ const WalletTransactions: React.FC<WalletTransactionsProps> = ({ route }: { rout
   // All Neurai wallets (including the hardware wallet, which reads assets via
   // the backend) get a Transactions / Assets tab switch in the list header.
   const showAssetsTab = isNeuraiWallet(wallet);
-  // DePIN chat is Legacy-only (PQ networks have no BIP44 chat identity).
+  // DePIN chat: Legacy and ECDSA wallets, and PQ wallets on testnet.
   const showDepinTab = isNeuraiWallet(wallet) && isDepinChatSupportedNetwork(wallet.network);
   // The C6 privacy pool is a testnet section for Legacy and PQ wallets with
   // their words (hardware wallets have none), shown only while a pool is offered.

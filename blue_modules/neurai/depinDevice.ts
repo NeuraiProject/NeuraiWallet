@@ -31,7 +31,7 @@ import {
 import { withDevice } from '../neurai-hw/deviceQueue';
 import { callDepinRpc, depinSdk, normalizeDepinToken, type DepinSequenceCursor } from './depinMsg';
 import { createDepinRpc, type RawRpcCall } from './depinRpcAdapter';
-import type { VerifiedPool } from './depinPool';
+import type { VerifiedPoolClassic } from './depinPoolView';
 import type { DepinPlainMessage } from './depinReceive';
 
 /** Rows per receive page: every pool reply crosses the device's 48 KiB serial line. */
@@ -45,8 +45,12 @@ export interface DeviceChannel {
   serviceUrl: string;
   /** Channel token: the pool root or one of its sections. */
   token: string;
-  /** Verified bootstrap; its pinned key is the trusted pool key handed to the device. */
-  pool: VerifiedPool;
+  /**
+   * Verified bootstrap; its pinned key is the trusted pool key handed to the
+   * device. The device speaks the classic mode only (RPC 6): callers refuse a
+   * PQ pool before opening a channel.
+   */
+  pool: VerifiedPoolClassic;
   /** Called with true while the device waits for the owner to approve the session. */
   onApproval?: (pending: boolean) => void;
 }

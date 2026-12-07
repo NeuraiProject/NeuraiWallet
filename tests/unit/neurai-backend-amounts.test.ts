@@ -1,4 +1,4 @@
-import { TESTNET_GENESIS_HASH } from '@neuraiproject/neurai-rpc';
+import { DEPIN_REMOTE_METHODS, TESTNET_GENESIS_HASH } from '@neuraiproject/neurai-rpc';
 import { RpcBackend } from '../../blue_modules/neurai/RpcBackend';
 import { createDefaultBackend, getDepinRpcBackend } from '../../blue_modules/neurai';
 import {
@@ -408,6 +408,27 @@ it('can resume while an asynchronous connection handshake is still pending', asy
     expect(backend.getServiceStatus()).toBe('exact');
   } finally {
     backend.disconnect();
+  }
+});
+
+test('every DePIN pool method reaches wallet-services as a DePIN service call', async () => {
+  // neurai-rpc 0.10 predates the PQ mode, so its list lacks depingetkemkeys,
+  // which the SDK calls to resolve the recipients' reception keys in a PQ pool.
+  const poolMethods = [...new Set([...DEPIN_REMOTE_METHODS, 'depingetkemkeys'])];
+  const server = service(2, '1'),
+    backend = new WssBackend({ chain: 'xna-test', url: 'ws://local/push' });
+  try {
+    for (const method of poolMethods) {
+      const request = { protocol: 7, request_id: method };
+      await backend.rpc(method, [request]);
+      const sent = JSON.parse(server.rawRequests[server.rawRequests.length - 1]);
+      expect({ method, wire: sent.method.startsWith('depin.') }).toEqual({ method, wire: true });
+      expect(sent.params).toEqual({ args: [request] });
+    }
+    expect(server.rawRequests.some(raw => JSON.parse(raw).method === 'depin.kem_keys')).toBe(true);
+  } finally {
+    backend.disconnect();
+    server.close();
   }
 });
 

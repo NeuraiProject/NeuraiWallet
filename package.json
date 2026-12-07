@@ -1,6 +1,6 @@
 {
   "name": "neuraiwallet",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -104,7 +104,7 @@
     "@neuraiproject/neurai-connect-core": "^0.0.2",
     "@neuraiproject/neurai-connect-wallet": "^0.0.2",
     "@neuraiproject/neurai-create-transaction": "0.10.1",
-    "@neuraiproject/neurai-depin-msg": "5.0.0",
+    "@neuraiproject/neurai-depin-msg": "6.0.0",
     "@neuraiproject/neurai-history-list": "1.2.9",
     "@neuraiproject/neurai-jswallet": "0.19.0",
     "@neuraiproject/neurai-key": "5.0.4",

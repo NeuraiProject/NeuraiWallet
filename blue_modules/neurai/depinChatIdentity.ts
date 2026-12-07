@@ -1,19 +1,29 @@
-/** Dedicated account-100 chat identity: Legacy m/44 or strict ECDSA m/84.
- * Keys and addresses follow the selected wallet family. PQ messaging and the
- * separate ESP32 protocol migration remain deferred.
+/** Dedicated account-100 chat identity: Legacy m/44, strict ECDSA m/84 or,
+ * on testnet, strict PQ m_pq/100'/coin'/100'/0'/0'. Keys and addresses follow
+ * the selected wallet family. The same words also give the receive/v1
+ * reception key of the PQ mode (see depinReceiveSeed).
  */
 
-import { getAddressByPath, getCoinType, getHDKey } from '@neuraiproject/neurai-key';
+import { getAddressByPath, getCoinType, getHDKey, getPQAddress } from '@neuraiproject/neurai-key';
 
+import { bip39Seed } from './depinMsg';
 import { requireLegacyKeyNetwork, ecdsaKeyNetworkFor } from './keyNetwork';
 import type { NeuraiChainType } from './networkConfig';
 
-/** Neurai networks that support the dedicated DePIN chat identity. */
-export type DepinChatNetwork = Extract<NeuraiChainType, 'xna' | 'xna-test' | 'xna-ecdsa' | 'xna-ecdsa-test'>;
+/**
+ * Neurai networks that support the dedicated DePIN chat identity. Mainnet PQ
+ * wallets wait for the network upgrade: until then mainnet accepts neither
+ * strict PQ addresses nor the reception key registrations of the PQ mode.
+ */
+export type DepinChatNetwork = Extract<NeuraiChainType, 'xna' | 'xna-test' | 'xna-ecdsa' | 'xna-ecdsa-test' | 'xna-pq-test'>;
+
+/** Address family of the chat identity: Legacy P2PKH, strict ECDSA (v3) or strict PQ (v2). */
+export type DepinChatFamily = 'legacy' | 'ecdsa' | 'pq';
 
 export interface DepinChatIdentity {
-  /** DePIN chat address: Legacy Base58 or strict ECDSA `nq1r…` / `tnq1r…`. */
+  /** DePIN chat address: Legacy Base58, strict ECDSA `nq1r…` / `tnq1r…` or strict PQ `tpq1z…`. */
   address: string;
+  family: DepinChatFamily;
   /**
    * Private key in WIF format (used to sign/decrypt DePIN messages locally).
    * **Empty for device-backed identities** (hardware wallets never expose it):
@@ -21,7 +31,9 @@ export interface DepinChatIdentity {
    * on a truthy `wif` (or on `!deviceBacked`).
    */
   wif: string;
-  /** Compressed public key, 66 hex chars (33 bytes, `02`/`03` prefix). */
+  /** 32-byte ML-DSA-44 seed (hex) of a strict PQ identity; absent otherwise. */
+  pqSeed?: string;
+  /** Compressed secp256k1 key (66 hex chars) or, for strict PQ, the ML-DSA-44 key (1312 bytes). */
   publicKey: string;
   /** Full derivation path, e.g. `m/44'/1900'/100'/0/0`. */
   path: string;
@@ -36,11 +48,34 @@ export interface DepinChatIdentity {
 }
 
 /**
- * Type guard for Legacy and strict ECDSA chat networks.
- * Returns false for PQ chains (`xna-pq` / `xna-pq-test`).
+ * Type guard for the chat networks: Legacy and strict ECDSA, and PQ on testnet.
+ * Returns false for mainnet PQ wallets (`xna-pq`).
  */
 export function isDepinChatSupportedNetwork(network: string): network is DepinChatNetwork {
-  return ['xna', 'xna-test', 'xna-ecdsa', 'xna-ecdsa-test'].includes(network);
+  return ['xna', 'xna-test', 'xna-ecdsa', 'xna-ecdsa-test', 'xna-pq-test'].includes(network);
+}
+
+function familyOf(network: DepinChatNetwork): DepinChatFamily {
+  if (network === 'xna-pq-test') return 'pq';
+  return ecdsaKeyNetworkFor(network) ? 'ecdsa' : 'legacy';
+}
+
+/**
+ * BIP39 seeds of the derived identities, computed on first use: the PQ mode
+ * derives the reception key from it, the classic mode never needs it. Held
+ * like the identity itself, for the app session, next to the words the wallet
+ * object already keeps in memory.
+ */
+const receiveSeeds = new WeakMap<DepinChatIdentity, () => Uint8Array>();
+
+/** The BIP39 seed behind a mnemonic identity; null for device-backed ones (the device keeps it). */
+export function depinReceiveSeed(identity: DepinChatIdentity): Uint8Array | null {
+  return receiveSeeds.get(identity)?.() ?? null;
+}
+
+function lazySeed(mnemonic: string, passphrase: string): () => Uint8Array {
+  let seed: Uint8Array | null = null;
+  return () => (seed ??= bip39Seed(mnemonic, passphrase));
 }
 
 /** Normalize any pubkey hex to compressed form (33 bytes / 66 hex chars). */
@@ -80,6 +115,19 @@ function deriveDepinChatIdentityUncached(params: {
 
   const passphrase = params.passphrase ?? '';
 
+  if (params.network === 'xna-pq-test') {
+    // The native PQ tree, account 100: m_pq/100'/coin'/100'/0'/index'.
+    const pq = getPQAddress('xna-pq-test', mnemonic, account, index, passphrase);
+    const address = String(pq?.address ?? '').trim();
+    const publicKey = String(pq?.publicKey ?? '').toLowerCase();
+    const pqSeed = String(pq?.seedKey ?? '').toLowerCase();
+    if (!address) throw new Error('Failed to derive DePIN chat address');
+    if (!/^[0-9a-f]{64}$/.test(pqSeed)) throw new Error('Failed to derive DePIN chat PQ seed');
+    if (publicKey.length !== 2624) throw new Error('Failed to derive the ML-DSA-44 key of the DePIN chat identity');
+    const coinType = Number(pq.path.split('/')[2]?.replace(/'$/, ''));
+    return { address, family: 'pq', wif: '', pqSeed, publicKey, path: pq.path, coinType, account, index };
+  }
+
   // neurai-key 5 names the 4.x Legacy derivation `xna-legacy[-test]`.
   const keyNetwork = ecdsaKeyNetworkFor(params.network) ?? requireLegacyKeyNetwork(params.network);
   const hdKey = getHDKey(keyNetwork, mnemonic, passphrase);
@@ -97,7 +145,7 @@ function deriveDepinChatIdentityUncached(params: {
   if (!wif) throw new Error('Failed to derive DePIN chat private key (WIF)');
   if (publicKey.length !== 66) throw new Error('Failed to derive compressed public key for DePIN chat identity');
 
-  return { address, wif, publicKey, path, coinType, account, index };
+  return { address, family: familyOf(params.network), wif, publicKey, path, coinType, account, index };
 }
 
 /**
@@ -126,6 +174,7 @@ export function deriveDepinChatIdentity(params: {
   const cached = identityCache.get(key);
   if (cached) return cached;
   const identity = deriveDepinChatIdentityUncached(params);
+  receiveSeeds.set(identity, lazySeed((params.mnemonic ?? '').trim(), params.passphrase ?? ''));
   identityCache.set(key, identity);
   return identity;
 }
@@ -156,5 +205,5 @@ export function deviceDepinChatIdentity(params: {
   const account = Number(String(parts[3] ?? '').replace(/'$/, '')) || 100;
   const index = Number(parts[5] ?? '') || 0;
 
-  return { address, wif: '', publicKey, path, coinType, account, index, deviceBacked: true };
+  return { address, family: familyOf(params.network), wif: '', publicKey, path, coinType, account, index, deviceBacked: true };
 }

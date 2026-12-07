@@ -22,9 +22,10 @@ import type { NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native'
 
 import { normalizeDepinToken, type DepinSequenceCursor } from '../blue_modules/neurai/depinMsg';
 import type { NeuraiNetwork } from '../blue_modules/neurai';
-import { getVerifiedPool, getVerifiedPoolStats, summarizeVerifiedPool } from '../blue_modules/neurai/depinPool';
+import { getVerifiedPool, getVerifiedPoolStats, isPqPool, poolModeOf, summarizeVerifiedPool } from '../blue_modules/neurai/depinPool';
 import { auditRecipients } from '../blue_modules/neurai/depinRecipientAudit';
-import { sendDepinGroupMessage, sendDepinPrivateMessage, softwareIdentity } from '../blue_modules/neurai/depinSend';
+import { sendDepinGroupMessage, sendDepinPrivateMessage } from '../blue_modules/neurai/depinSend';
+import { chatSignerFor, DEVICE_PQ_UNSUPPORTED } from '../blue_modules/neurai/depinChatSigner';
 import {
   explainDepinReceiveRejection,
   readableMessages,
@@ -54,6 +55,11 @@ const DEVICE_POLL_INTERVAL_MS = 10_000;
 /** Device pages are small (two rows), so a poll reads a few more of them. */
 const DEVICE_PAGES_PER_POLL = 5;
 const PRIVATE_MSG_PREFIX = 'depin_private_msg_';
+/**
+ * `@<address> text`: a private message, tagged with its recipient. Legacy
+ * Base58, strict ECDSA (`nq1r…` / `tnq1r…`) and strict PQ (`pq1z…` / `tpq1z…`).
+ */
+export const PRIVATE_TAG = /^@(N[a-zA-Z0-9]{33,34}|t[a-zA-Z0-9]{33,34}|(?:nq|tnq)1r[a-z0-9]{58}|(?:pq|tpq)1z[a-z0-9]{58})\s+([\s\S]*)$/;
 
 /** Bound each poll; its admission cursor continues on the next tick. */
 const MAX_PAGES_PER_POLL = 2;
@@ -129,7 +135,10 @@ export interface AssetValidity {
 
 export interface RecipientInfo {
   address: string;
+  /** Revealed public key, in a classic pool. */
   pubkey: string | null;
+  /** Id of the registered reception key, in a PQ pool. */
+  keyId?: string | null;
 }
 
 const shortAddr = (a: string) => (a.length > 8 ? `${a.substring(0, 4)}…${a.substring(a.length - 4)}` : a);
@@ -185,7 +194,7 @@ export function useDePINChat(params: {
 
   // Software identities keep local keys; a device-backed one signs and opens on the NeuraiHW.
   const deviceBacked = !!identity?.deviceBacked;
-  const canCrypt = !!identity?.wif || (deviceBacked && !!device);
+  const canCrypt = !!identity?.wif || !!identity?.pqSeed || (deviceBacked && !!device);
   /** The device is showing the session approval (token, pool root, pool key) and waits for the owner. */
   const [deviceApprovalPending, setDeviceApprovalPending] = useState(false);
 
@@ -427,7 +436,7 @@ export function useDePINChat(params: {
       // Some clients send private messages as plain "@recipient text" without
       // tagging message_type — route those to the private conversation (and
       // strip the prefix) instead of showing them raw in the group chat.
-      const privMatch = plaintext.match(/^@(N[a-zA-Z0-9]{33,34}|t[a-zA-Z0-9]{33,34}|(?:nq|tnq)1r[a-z0-9]{58})\s+([\s\S]*)$/);
+      const privMatch = plaintext.match(PRIVATE_TAG);
       const messageType = privMatch ? 'private' : meta.messageType;
       let contactAddress = getContactAddress(meta.hash, meta.sender, effectiveAddress, messageType);
       if (privMatch && meta.sender === effectiveAddress) contactAddress = privMatch[1];
@@ -470,6 +479,7 @@ export function useDePINChat(params: {
 
     if (deviceBacked) {
       // The device signs each request, verifies the pool's reply and opens the rows.
+      if (isPqPool(pool)) throw new Error(DEVICE_PQ_UNSUPPORTED);
       const channel = deviceChannel(pool, selectedAsset);
       if (!channel) throw new Error('Connect the NeuraiHW device to read this channel');
       for (let page = 0; page < DEVICE_PAGES_PER_POLL; page++) {
@@ -488,8 +498,9 @@ export function useDePINChat(params: {
       return;
     }
 
-    if (!identity?.wif) throw new Error('No local DePIN signing identity');
-    const receiveIdentity = await softwareIdentity(String(identity.wif), network, identity.address);
+    if (!identity) throw new Error('No local DePIN signing identity');
+    // Classic pools read with the signing key; PQ pools with the reception key.
+    const receiveIdentity = await chatSignerFor(identity, network, poolModeOf(pool));
     for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
       const previousCursor = cursorRef.current;
       try {
@@ -634,7 +645,7 @@ export function useDePINChat(params: {
       }
       if (!rpc) throw new Error('No DePIN RPC backend');
 
-      const privateMatch = message.match(/^@(N[a-zA-Z0-9]{33,34}|t[a-zA-Z0-9]{33,34}|(?:nq|tnq)1r[a-z0-9]{58})\s+([\s\S]*)$/);
+      const privateMatch = message.match(PRIVATE_TAG);
       const isPrivate = !!privateMatch;
       const targetAddress = isPrivate ? privateMatch![1] : null;
       const cleaned = isPrivate ? privateMatch![2] : message;
@@ -670,6 +681,7 @@ export function useDePINChat(params: {
       // A private message goes to one holder and to us, and to nobody else. A
       // group message is resolved and encrypted to every holder by the library.
       if (deviceBacked) {
+        if (isPqPool(pool)) throw new Error(DEVICE_PQ_UNSUPPORTED);
         const channel = deviceChannel(pool, selectedAsset);
         if (!channel) throw new Error('Connect the NeuraiHW device to send');
         let deviceSent: { messageHash: string };
@@ -683,7 +695,7 @@ export function useDePINChat(params: {
         return deviceSent.messageHash;
       }
 
-      const chatIdentity = await softwareIdentity(String(identity.wif), network, identity.address);
+      const chatIdentity = await chatSignerFor(identity, network, poolModeOf(pool));
       const sent =
         isPrivate && targetAddress
           ? await sendDepinPrivateMessage({
