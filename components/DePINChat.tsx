@@ -105,6 +105,7 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
       network,
       supported,
       paused,
+      device: isHardware ? deviceId.device : null,
     });
     const {
       refreshRecipients,
@@ -407,8 +408,7 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
       revealPending,
       revealing,
     };
-    const conflictText =
-      conflict === 'classic_rejects_pq' ? loc.depin.mode_classic_rejects_pq : conflict === 'device_pq' ? loc.depin.mode_device_pq : null;
+    const conflictText = conflict === 'classic_rejects_pq' ? loc.depin.mode_classic_rejects_pq : null;
 
     // No token selected yet — the section page: the DePIN card (status and
     // server), what is still missing to receive, then the chat tokens, the IoT

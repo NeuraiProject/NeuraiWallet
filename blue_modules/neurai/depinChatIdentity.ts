@@ -55,10 +55,12 @@ export function isDepinChatSupportedNetwork(network: string): network is DepinCh
   return ['xna', 'xna-test', 'xna-ecdsa', 'xna-ecdsa-test', 'xna-pq-test'].includes(network);
 }
 
-function familyOf(network: DepinChatNetwork): DepinChatFamily {
+/** Family of the chat identity of a wallet network: it follows the wallet's own family. */
+export function depinChatFamilyOf(network: DepinChatNetwork): DepinChatFamily {
   if (network === 'xna-pq-test') return 'pq';
   return ecdsaKeyNetworkFor(network) ? 'ecdsa' : 'legacy';
 }
+const familyOf = depinChatFamilyOf;
 
 /**
  * BIP39 seeds of the derived identities, computed on first use: the PQ mode
@@ -192,14 +194,25 @@ export function deviceDepinChatIdentity(params: {
   path: string;
 }): DepinChatIdentity {
   const address = (params.address ?? '').trim();
-  const publicKey = compressPubKeyHex(params.publicKey ?? '');
   const path = (params.path ?? '').trim();
-  const coinType = getCoinType(ecdsaKeyNetworkFor(params.network) ?? requireLegacyKeyNetwork(params.network));
-
   if (!address) throw new Error('Device returned no DePIN chat address');
+
+  if (familyOf(params.network) === 'pq') {
+    // Strict PQ on the device: ML-DSA-44 key, path m_pq/100'/coin'/account'/0'/index'.
+    const publicKey = (params.publicKey ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{2624}$/.test(publicKey)) throw new Error('Device returned an invalid DePIN chat ML-DSA-44 key');
+    const parts = path.split('/');
+    const coinType = Number(String(parts[2] ?? '').replace(/'$/, ''));
+    const account = Number(String(parts[3] ?? '').replace(/'$/, '')) || 100;
+    const index = Number(String(parts[5] ?? '').replace(/'$/, '')) || 0;
+    return { address, family: 'pq', wif: '', publicKey, path, coinType, account, index, deviceBacked: true };
+  }
+
+  const publicKey = compressPubKeyHex(params.publicKey ?? '');
+  const coinType = getCoinType(ecdsaKeyNetworkFor(params.network) ?? requireLegacyKeyNetwork(params.network));
   if (publicKey.length !== 66) throw new Error('Device returned an invalid DePIN chat public key');
 
-  // Parse account/index out of the device path (m/44'/coin'/account'/0/index)
+  // Parse account/index out of the device path (m/44' or m/84'/coin'/account'/0/index)
   // so the fields match the mnemonic path; fall back to the chat defaults.
   const parts = path.split('/');
   const account = Number(String(parts[3] ?? '').replace(/'$/, '')) || 100;

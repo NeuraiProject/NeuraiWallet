@@ -2,8 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native';
 
-import { deviceDepinChatIdentity, type DepinChatIdentity, type DepinChatNetwork } from '../blue_modules/neurai/depinChatIdentity';
-import { forgetDeviceSession } from '../blue_modules/neurai/depinDevice';
+import {
+  depinChatFamilyOf,
+  deviceDepinChatIdentity,
+  type DepinChatIdentity,
+  type DepinChatNetwork,
+} from '../blue_modules/neurai/depinChatIdentity';
+import { deviceAddressType, forgetDeviceSession } from '../blue_modules/neurai/depinDevice';
 import { CHAIN_PARAMS } from '../blue_modules/neurai/networkConfig';
 import { useNeuraiHwDevice } from '../blue_modules/neurai-hw/useNeuraiHwDevice';
 import { withDevice } from '../blue_modules/neurai-hw/deviceQueue';
@@ -39,8 +44,9 @@ export interface UseDepinChatDeviceIdentityResult {
  * exposes — the cause of the infinite chat spinner), it asks the connected
  * NeuraiHW device for it via `getDepinIdentity()`.
  *
- * Requires firmware with DePIN RPC 6 / format 3 (`getDepinSupport`) and the
- * device unlocked (PIN entered on-device). The connection is held open: the
+ * Requires firmware with DePIN RPC 6 / format 3 (`getDepinSupport`), and the
+ * PQ mode (RPC 7 / format 4) for PQ pools, and the device unlocked (PIN
+ * entered on-device). The connection is held open: the
  * chat signs requests and opens messages on this same device.
  */
 export function useDepinChatDeviceIdentity(params: { enabled: boolean; network: DepinChatNetwork }): UseDepinChatDeviceIdentityResult {
@@ -84,7 +90,9 @@ export function useDepinChatDeviceIdentity(params: { enabled: boolean; network: 
       }
 
       setPhase('revealing');
-      const res = await withDevice(() => device.getDepinIdentity()); // device prompts "REVEAL IDENTITY?"
+      // The identity of the wallet's family (strict PQ for a PQ wallet). The device prompts "REVEAL IDENTITY?".
+      const addressType = deviceAddressType(depinChatFamilyOf(network));
+      const res = await withDevice(() => device.getDepinIdentity({ addressType }));
       // The device signs for its own chain: refuse a mainnet device on a testnet wallet and vice versa.
       const chain = CHAIN_PARAMS[network];
       const deviceNetwork = res.network === 'xna' ? 'mainnet' : res.network === 'xna-test' ? 'testnet' : null;

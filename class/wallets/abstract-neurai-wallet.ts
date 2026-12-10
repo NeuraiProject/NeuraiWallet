@@ -33,7 +33,8 @@ import {
 import { markerForChain } from '../../blue_modules/neurai/assetMarker';
 import { estimateVirtualSize, sign as signNeuraiTransaction } from '@neuraiproject/neurai-sign-transaction';
 import { checkCode, createOutputs, decodeWIF, type DerivedOutput } from '@neuraiproject/neurai-silent-payments';
-import type { NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native';
+import type { DepinPqAddressType, NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native';
+import { withDevice } from '../../blue_modules/neurai-hw/deviceQueue';
 import * as bitcoin from 'bitcoinjs-lib';
 import { Buffer } from 'buffer';
 
@@ -365,6 +366,15 @@ export interface NeuraiBuildTransactionResult {
  * and the public key it expands to.
  */
 export type NeuraiSigningMaterial = { kind: 'legacy'; wif: string } | { kind: 'pq'; seedKey: string; publicKey: string };
+
+/** An NKEM registration signed on a NeuraiHW device, which keeps the DePIN keys. */
+export interface DepinKemDeviceSigner {
+  device: NeuraiESP32;
+  /** The identity's family as the device names it. */
+  addressType: DepinPqAddressType;
+  /** Raw hex of the transaction a coin comes from: the device checks the coin is plain XNA of its address. */
+  fetchRawTx: (txid: string) => Promise<string>;
+}
 
 export abstract class AbstractNeuraiWallet extends AbstractWallet {
   /** Chain identifier passed to the underlying engine. Persisted. */
@@ -2320,7 +2330,7 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
    */
   async buildDepinKemRegistrationTransaction(opts: {
     depinAddress: string;
-    signer: { wif: string } | { seedKey: string; publicKey: string };
+    signer: { wif: string } | { seedKey: string; publicKey: string } | DepinKemDeviceSigner;
     utxos: SpendableUtxo[];
     /** Hex output script from the SDK's `buildNkemScript`. */
     nkemScript: string;
@@ -2357,6 +2367,9 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
       );
     }
 
+    if ('device' in signer) {
+      return { signedHex: await this.signDepinKemRegistrationWithDevice(build(changeSats), coin.txid, signer), feeSats };
+    }
     const key = 'wif' in signer ? signer.wif : { seedKey: signer.seedKey, publicKey: signer.publicKey };
     const signedHex = signNeuraiTransaction(
       signerNetwork,
@@ -2366,6 +2379,32 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     );
     if (!signedHex) throw new Error('Failed to sign the reception key registration');
     return { signedHex, feeSats };
+  }
+
+  /**
+   * Sign an NKEM registration on the device that holds the DePIN key and the
+   * reception key. The device checks the whole template against its own key and
+   * address (proved by the previous transaction) and asks the owner to approve
+   * the fee; the result must keep the input and outputs that were built.
+   */
+  private async signDepinKemRegistrationWithDevice(unsignedHex: string, prevTxid: string, signer: DepinKemDeviceSigner): Promise<string> {
+    const prevTxHex = (await signer.fetchRawTx(prevTxid)).toLowerCase();
+    const { tx } = await withDevice(() =>
+      signer.device.depinKemRegister({ txHex: unsignedHex.toLowerCase(), prevTxHex, addressType: signer.addressType }),
+    );
+    const built = bitcoin.Transaction.fromHex(unsignedHex);
+    const signed = bitcoin.Transaction.fromHex(tx);
+    const same =
+      signed.ins.length === built.ins.length &&
+      signed.outs.length === built.outs.length &&
+      signed.ins.every(
+        (input, i) => Buffer.from(input.hash).equals(Buffer.from(built.ins[i].hash)) && input.index === built.ins[i].index,
+      ) &&
+      signed.outs.every(
+        (output, i) => output.value === built.outs[i].value && Buffer.from(output.script).equals(Buffer.from(built.outs[i].script)),
+      );
+    if (!same) throw new Error('The device returned another transaction than the registration it was asked to sign');
+    return tx;
   }
 
   /**

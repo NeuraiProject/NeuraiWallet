@@ -5,7 +5,8 @@ import type { NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native'
 
 import type { NeuraiBackend, NeuraiNetwork } from '../blue_modules/neurai';
 import type { DepinChatIdentity } from '../blue_modules/neurai/depinChatIdentity';
-import { chatReceiveKeys } from '../blue_modules/neurai/depinChatSigner';
+import { chatReceiveKeyOf } from '../blue_modules/neurai/depinChatSigner';
+import { deviceAddressType } from '../blue_modules/neurai/depinDevice';
 import { buildNkemScript } from '../blue_modules/neurai/depinMsg';
 import type { DepinPoolMode } from '../blue_modules/neurai/depinPool';
 import type { AbstractNeuraiWallet } from '../class/wallets/abstract-neurai-wallet';
@@ -22,8 +23,16 @@ interface UseDepinChatRevealParams {
   /** Mode of the verified pool: what has to be published depends on it. */
   mode: DepinPoolMode | null;
   wallet: Pick<AbstractNeuraiWallet, 'buildDepinPubkeyRevealTransaction' | 'buildDepinKemRegistrationTransaction'> | null;
-  /** Connected device — required to sign the reveal burn for a device-backed identity. */
+  /** Connected device — required to sign the reveal burn or the registration of a device-backed identity. */
   device?: NeuraiESP32 | null;
+}
+
+/** Raw hex of a transaction from the DePIN wallet service. */
+async function rawTransaction(backend: NeuraiBackend, txid: string): Promise<string> {
+  const raw = await backend.rpc<unknown>('getrawtransaction', [txid, false]);
+  const hex = typeof raw === 'string' ? raw : (raw as { hex?: unknown } | null)?.hex;
+  if (typeof hex !== 'string' || !hex) throw new Error(`Could not fetch the transaction ${txid}`);
+  return hex;
 }
 
 /**
@@ -51,7 +60,7 @@ const useDepinChatReveal = ({ getBackend, identity, network, rpc, mode, wallet, 
   const reveal = useCallback(async () => {
     if (!wallet || !identity || revealing || !rpc || !mode) return;
     const pq = mode === 'pq';
-    if (!pq && identity.deviceBacked && !device) {
+    if (identity.deviceBacked && !device) {
       presentAlert({ message: loc.depin.device_connect_hint });
       return;
     }
@@ -61,10 +70,15 @@ const useDepinChatReveal = ({ getBackend, identity, network, rpc, mode, wallet, 
       const utxos = await backend.getUtxos([identity.address]);
       let signedHex: string;
       if (pq) {
-        const keys = await chatReceiveKeys(identity, network);
+        const keys = await chatReceiveKeyOf(identity, network, device);
         ({ signedHex } = await wallet.buildDepinKemRegistrationTransaction({
           depinAddress: identity.address,
-          signer: identity.family === 'pq' ? { seedKey: String(identity.pqSeed), publicKey: identity.publicKey } : { wif: identity.wif },
+          signer:
+            identity.deviceBacked && device
+              ? { device, addressType: deviceAddressType(identity.family), fetchRawTx: txid => rawTransaction(backend, txid) }
+              : identity.family === 'pq'
+                ? { seedKey: String(identity.pqSeed), publicKey: identity.publicKey }
+                : { wif: identity.wif },
           utxos,
           nkemScript: buildNkemScript(keys.publicKey),
         }));

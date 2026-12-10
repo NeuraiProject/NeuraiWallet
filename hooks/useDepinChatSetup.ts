@@ -17,7 +17,9 @@ import {
   type DepinPoolMode,
 } from '../blue_modules/neurai/depinPool';
 import type { DepinChatIdentity } from '../blue_modules/neurai/depinChatIdentity';
-import { chatReceiveKeys } from '../blue_modules/neurai/depinChatSigner';
+import type { NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native';
+
+import { chatReceiveKeyOf } from '../blue_modules/neurai/depinChatSigner';
 import type { DepinServerInfo } from '../components/depinChat/types';
 import { ONE_COIN, PUBKEY_POLL_MS } from '../components/depinChat/constants';
 import { normalizeAmount, parseKemRegistration, parseRevealed } from '../components/depinChat/utils';
@@ -34,6 +36,8 @@ interface UseDepinChatSetupParams {
   identity: DepinChatIdentity | null;
   network: NeuraiNetwork;
   supported: boolean;
+  /** Connected device of a hardware wallet: it holds the reception key the PQ mode registers. */
+  device?: NeuraiESP32 | null;
   /** Not on screen (another section of the home, or another screen): the tokens are not read. */
   paused?: boolean;
 }
@@ -45,19 +49,18 @@ const BALANCE_POLL_MS = 15_000;
 
 /**
  * Why this identity cannot use the pool at all, whatever it publishes: a PQ
- * address in a classic pool, or a device-backed identity in a PQ pool.
+ * address in a classic pool. (A hardware wallet takes part in both modes.)
  */
-export type DepinModeConflict = 'classic_rejects_pq' | 'device_pq' | null;
+export type DepinModeConflict = 'classic_rejects_pq' | null;
 
 export function modeConflict(identity: DepinChatIdentity | null, mode: DepinPoolMode | null): DepinModeConflict {
   if (!identity || !mode) return null;
   if (mode === 'classic' && identity.family === 'pq') return 'classic_rejects_pq';
-  if (mode === 'pq' && identity.deviceBacked) return 'device_pq';
   return null;
 }
 
 /** Provides the RPC-backed state needed before a token conversation is opened. */
-const useDepinChatSetup = ({ identity, network, supported, isKnownRegistered, paused = false }: UseDepinChatSetupParams) => {
+const useDepinChatSetup = ({ identity, network, supported, isKnownRegistered, paused = false, device = null }: UseDepinChatSetupParams) => {
   // Every access asks for the backend in force now: `getDepinRpcBackend` keeps
   // one connection per network and URL, and refuses while DePIN is suspended.
   // Keeping a reference here let a balance read reach the previous server
@@ -203,7 +206,8 @@ const useDepinChatSetup = ({ identity, network, supported, isKnownRegistered, pa
           setRegistered(parseRevealed(response));
           return;
         }
-        const state = parseKemRegistration(response, await chatReceiveKeys(identity, network));
+        // A hardware wallet's key is on the device: reading it once may ask the owner to approve.
+        const state = parseKemRegistration(response, await chatReceiveKeyOf(identity, network, device));
         if (cancelled) return;
         setKemMismatch(state === 'mismatch');
         setRegistered(state === 'confirmed' ? true : state === null ? null : false);
@@ -217,7 +221,7 @@ const useDepinChatSetup = ({ identity, network, supported, isKnownRegistered, pa
       cancelled = true;
       clearInterval(interval);
     };
-  }, [identity, registered, kemMismatch, rpc, poolMode, conflict, network]);
+  }, [identity, registered, kemMismatch, rpc, poolMode, conflict, network, device]);
 
   // The DePIN address's confirmed XNA, which the reveal or registration spends,
   // and the XNA on its way to it in the mempool, which it can spend once confirmed.

@@ -1,16 +1,23 @@
 /**
- * DePIN messaging through a NeuraiHW device (neurai-sign-esp32 0.9: RPC 6,
- * envelope format 3).
+ * DePIN messaging through a NeuraiHW device (neurai-sign-esp32 0.11).
  *
- * The device runs the pool protocol itself: it signs every RPC 6 request,
- * verifies the pinned pool's signed replies and opens envelopes with its
- * account-100' key. The host carries JSON-RPC between the device and the wallet
- * service and does the public-key work with the SDK (recipient checks, content
- * encryption, sender-signature verification). The private key never leaves the
- * chip.
+ * Classic pools (RPC 6, envelope format 3): the device runs the pool protocol
+ * itself. It signs every RPC 6 request, verifies the pinned pool's signed
+ * replies and opens envelopes with its account-100' key. The host carries
+ * JSON-RPC between the device and the wallet service and does the public-key
+ * work with the SDK (recipient checks, content encryption, sender-signature
+ * verification).
+ *
+ * PQ pools (RPC 7, envelope format 4): the host runs the pool transport with the
+ * SDK, exactly as for a software key, and the device session is the identity
+ * (`withDevicePqIdentity`): the device signs requests and messages and opens
+ * envelopes with its ML-KEM-768 reception key. Only its own entry of each
+ * envelope crosses the USB line.
+ *
+ * Either way the private keys never leave the chip.
  *
  * A channel needs a device session, and opening one takes a physical approval
- * that shows the token, pool root and pool key. The client is kept at module
+ * that shows the token, pool root and pool key (or pool address). The client is kept at module
  * scope so leaving the chat and coming back does not ask again while the
  * session lives on the device (15 minutes idle). A session the device has
  * dropped is reopened once, which asks again.
@@ -20,9 +27,12 @@
  */
 import {
   createDepinDeviceClient,
+  createDepinDevicePqIdentity,
   DepinDeviceError,
   type DepinDeviceClient,
+  type DepinDevicePqIdentity,
   type DepinJsonRpcTransport,
+  type DepinPqAddressType,
   type DepinSdk,
   type IDepinSequenceCursor,
   type NeuraiESP32,
@@ -31,7 +41,8 @@ import {
 import { withDevice } from '../neurai-hw/deviceQueue';
 import { callDepinRpc, depinSdk, normalizeDepinToken, type DepinSequenceCursor } from './depinMsg';
 import { createDepinRpc, type RawRpcCall } from './depinRpcAdapter';
-import type { VerifiedPoolClassic } from './depinPoolView';
+import type { DepinChatFamily } from './depinChatIdentity';
+import type { VerifiedPoolClassic, VerifiedPoolPQ } from './depinPoolView';
 import type { DepinPlainMessage } from './depinReceive';
 
 /** Rows per receive page: every pool reply crosses the device's 48 KiB serial line. */
@@ -118,14 +129,22 @@ export function deviceRpcTransport(call: RawRpcCall): DepinJsonRpcTransport {
   };
 }
 
-interface Session {
+interface ClassicSession {
+  kind: 'classic';
   key: string;
   device: NeuraiESP32;
   /** The caller's current transport: a reused session must not keep a stale one. */
   route: { call: RawRpcCall };
   client: Promise<DepinDeviceClient>;
 }
-let session: Session | null = null;
+interface PqSession {
+  kind: 'pq';
+  key: string;
+  device: NeuraiESP32;
+  identity: Promise<DepinDevicePqIdentity>;
+}
+/** The device holds one session, of either mode. */
+let session: ClassicSession | PqSession | null = null;
 
 const sessionKey = (c: DeviceChannel): string =>
   [c.serviceUrl, normalizeDepinToken(c.token), normalizeDepinToken(c.pool.info.token), c.pool.pin.poolPublicKey.toLowerCase()].join('|');
@@ -133,15 +152,20 @@ const sessionKey = (c: DeviceChannel): string =>
 /** Opens, or reuses, the device session for this channel. Opening one asks the owner to approve on the device. */
 function deviceClient(c: DeviceChannel): Promise<DepinDeviceClient> {
   const key = sessionKey(c);
-  if (session && session.device === c.device && session.key === key) {
+  if (session?.kind === 'classic' && session.device === c.device && session.key === key) {
     session.route.call = c.call;
     return session.client;
   }
   const previous = session;
   const route = { call: c.call };
   const client = withDevice(async () => {
-    // The device holds one session: close the previous channel's first.
-    if (previous?.device === c.device) await previous.client.then(p => p.end()).catch(() => undefined);
+    // The device holds one session: close the previous channel's first. (A PQ
+    // identity ends through the device queue, which this task holds: end the
+    // device session directly.)
+    if (previous?.device === c.device) {
+      if (previous.kind === 'classic') await previous.client.then(p => p.end()).catch(() => undefined);
+      else await c.device.depinSessionEnd().catch(() => undefined);
+    }
     c.onApproval?.(true);
     try {
       return await createDepinDeviceClient({
@@ -161,7 +185,7 @@ function deviceClient(c: DeviceChannel): Promise<DepinDeviceClient> {
       c.onApproval?.(false);
     }
   });
-  const entry: Session = { key, device: c.device, route, client };
+  const entry: ClassicSession = { kind: 'classic', key, device: c.device, route, client };
   session = entry;
   client.catch(() => {
     if (session === entry) session = null;
@@ -178,7 +202,8 @@ export function forgetDeviceSession(device?: NeuraiESP32 | null): void {
 export async function endDeviceSession(): Promise<void> {
   const current = session;
   session = null;
-  if (current) await withDevice(() => current.client.then(c => c.end())).catch(() => undefined);
+  if (current?.kind === 'classic') await withDevice(() => current.client.then(c => c.end())).catch(() => undefined);
+  else if (current) await current.identity.then(identity => identity.end()).catch(() => undefined);
 }
 
 /** Runs one device operation, reopening the session once if the device dropped it. */
@@ -289,4 +314,123 @@ export async function sendDeviceMessage(
     to ? client.sendPrivateMessage(to, `@${to} ${c.message}`) : client.sendGroupMessage(c.message),
   );
   return { messageHash: sent.hash, recipientCount: sent.recipientCount };
+}
+
+// ─── PQ mode (RPC 7, envelope format 4) ──────────────────────────────────────
+
+/** Device operations per minute in a PQ session: every request signature and every message opened counts. */
+const DEVICE_PQ_RATE_PER_MIN = 600;
+
+/** The device's name for a chat identity family. */
+export function deviceAddressType(family: DepinChatFamily): DepinPqAddressType {
+  return family === 'pq' ? 'strict_pq' : family === 'ecdsa' ? 'strict_ecdsa' : 'legacy';
+}
+
+/** One channel of a PQ pool, reached through one wallet service. */
+export interface DevicePqChannel {
+  device: NeuraiESP32;
+  /** Endpoint identity: a session is bound to the transport it was opened over. */
+  serviceUrl: string;
+  /** Channel token: the pool root or one of its sections. */
+  token: string;
+  /** Verified bootstrap: the device session pins its root and address. */
+  pool: VerifiedPoolPQ;
+  /** Family of the chat identity: the device signs with that key. */
+  family: DepinChatFamily;
+  /** Called with true while the device waits for the owner to approve the session. */
+  onApproval?: (pending: boolean) => void;
+}
+
+interface DeviceReceiveKey {
+  address: string;
+  publicKey: string;
+  keyId: string;
+}
+const receiveKeys = new WeakMap<NeuraiESP32, Map<DepinChatFamily, Promise<DeviceReceiveKey>>>();
+
+/**
+ * The device's receive/v1 reception key for a family: what its NKEM
+ * registration publishes. Read once per connection; outside a session the
+ * device asks the owner to approve the reveal.
+ */
+export function deviceReceiveKey(device: NeuraiESP32, family: DepinChatFamily): Promise<DeviceReceiveKey> {
+  let byFamily = receiveKeys.get(device);
+  if (!byFamily) receiveKeys.set(device, (byFamily = new Map()));
+  const cached = byFamily.get(family);
+  if (cached) return cached;
+  const read = withDevice(() => device.getDepinKemKey({ addressType: deviceAddressType(family) })).then(key => ({
+    address: key.address,
+    publicKey: key.kem_pubkey,
+    keyId: key.kem_key_id,
+  }));
+  byFamily.set(family, read);
+  // A failure (declined, unplugged) is not remembered: the next call asks again.
+  read.catch(() => byFamily!.delete(family));
+  return read;
+}
+
+const pqSessionKey = (c: DevicePqChannel): string =>
+  ['pq', c.serviceUrl, normalizeDepinToken(c.token), c.pool.context.pool_root, c.pool.pin.poolAddress, c.family].join('|');
+
+/** Opens, or reuses, the PQ device session for this channel. Opening one asks the owner to approve on the device. */
+function devicePqIdentity(c: DevicePqChannel): Promise<DepinDevicePqIdentity> {
+  const key = pqSessionKey(c);
+  if (session?.kind === 'pq' && session.device === c.device && session.key === key) return session.identity;
+  const previous = session;
+  const identity = (async () => {
+    // The device holds one session: close the previous channel's first.
+    if (previous?.device === c.device) await withDevice(() => c.device.depinSessionEnd()).catch(() => undefined);
+    c.onApproval?.(true);
+    try {
+      const opened = await createDepinDevicePqIdentity({
+        device: c.device,
+        token: normalizeDepinToken(c.token),
+        // The signed requests carry the context's root and the pinned address; the device checks both.
+        poolRoot: c.pool.context.pool_root,
+        poolAddress: c.pool.pin.poolAddress,
+        addressType: deviceAddressType(c.family),
+        ratePerMin: DEVICE_PQ_RATE_PER_MIN,
+        exclusive: withDevice,
+      });
+      let byFamily = receiveKeys.get(c.device);
+      if (!byFamily) receiveKeys.set(c.device, (byFamily = new Map()));
+      byFamily.set(c.family, Promise.resolve({ address: opened.address, publicKey: opened.kemPublicKey, keyId: opened.kemKeyId }));
+      return opened;
+    } catch (error) {
+      if (error instanceof DepinDeviceError && error.code === 'UNSUPPORTED_FIRMWARE') throw error;
+      if (isDeviceLinkLost(error)) throw error;
+      throw new DepinDeviceSessionError(`The device did not open the DePIN session: ${text(error)}`, { cause: error });
+    } finally {
+      c.onApproval?.(false);
+    }
+  })();
+  const entry: PqSession = { kind: 'pq', key, device: c.device, identity };
+  session = entry;
+  identity.catch(() => {
+    if (session === entry) session = null;
+  });
+  return identity;
+}
+
+/**
+ * Runs one PQ-mode operation with the device session of the channel as the SDK
+ * identity, reopening the session once if the device dropped it. The operation
+ * itself is not held in the device queue: each device call of the identity
+ * takes its turn there, so a page of messages does not lock out the rest of the
+ * app.
+ */
+export async function withDevicePqIdentity<T>(c: DevicePqChannel, op: (identity: DepinDevicePqIdentity) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const identity = await devicePqIdentity(c);
+    try {
+      return await op(identity);
+    } catch (error) {
+      if (isDeviceLinkLost(error)) forgetDeviceSession(c.device);
+      if (attempt === 0 && isSessionGone(error)) {
+        forgetDeviceSession(c.device);
+        continue;
+      }
+      throw error;
+    }
+  }
 }

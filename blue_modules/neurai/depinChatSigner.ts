@@ -6,10 +6,15 @@
  * every member reads format 4 with its receive/v1 ML-KEM-768 key, derived from
  * the BIP39 seed of the wallet words (`dk` never leaves memory).
  *
- * Device-backed identities only exist in the classic mode: the device has
- * neither the reception key nor the PQ request flow yet.
+ * A device-backed identity keeps both keys on the NeuraiHW device. In a PQ pool
+ * its signer is the device session of the channel (depinDevice
+ * `withDevicePqIdentity`), which signs and opens on the device; its reception
+ * key comes from the device too (`chatReceiveKeyOf`).
  */
+import type { NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native';
+
 import { depinReceiveSeed, type DepinChatIdentity } from './depinChatIdentity';
+import { deviceReceiveKey } from './depinDevice';
 import {
   createPqModeIdentity,
   createSoftwareIdentity,
@@ -24,8 +29,8 @@ export type DepinChatSigner = DepinIdentity | DepinPqReader;
 
 export const CLASSIC_REJECTS_PQ =
   'This DePIN server runs the classic mode, which does not accept post-quantum addresses. Choose a server in the post-quantum mode.';
-export const DEVICE_PQ_UNSUPPORTED =
-  'This DePIN server runs the post-quantum mode, which hardware wallets do not support yet. Use a wallet with recovery words, or a server in the classic mode.';
+/** A device-backed identity signs in the PQ mode through its device session, never with a local key. */
+export const DEVICE_PQ_UNSUPPORTED = 'The keys of a hardware wallet stay on the device: connect it to use this DePIN server.';
 
 /** Per identity object, network and mode: building one derives keys, and the chat asks every poll. */
 const signers = new WeakMap<DepinChatIdentity, Map<string, Promise<DepinChatSigner>>>();
@@ -89,11 +94,24 @@ export function requireClassicSigner(signer: DepinChatSigner): DepinIdentity {
   return signer as DepinIdentity;
 }
 
-/** Narrowing for the PQ flows: reading format 4 needs the reception key. */
+/** The reception key others encrypt to: from the device for a hardware wallet, from the words otherwise. */
+export async function chatReceiveKeyOf(
+  identity: DepinChatIdentity,
+  network: string,
+  device?: NeuraiESP32 | null,
+): Promise<{ publicKey: string; keyId: string }> {
+  if (!identity.deviceBacked) return chatReceiveKeys(identity, network);
+  if (!device) throw new Error(DEVICE_PQ_UNSUPPORTED);
+  const key = await deviceReceiveKey(device, identity.family);
+  if (key.address !== identity.address) throw new Error('The device answered for another DePIN address');
+  return key;
+}
+
+/** Narrowing for the PQ flows: reading format 4 needs the reception key, or a device that opens it. */
 export function requirePqSigner(signer: DepinChatSigner): DepinPqReader {
-  const reader = signer as DepinPqReader;
-  if (typeof reader.decapsulate !== 'function' || typeof reader.kemPublicKey !== 'string') {
+  const reader = signer as { decapsulate?: unknown; openPayload?: unknown; kemPublicKey?: unknown };
+  if ((typeof reader.decapsulate !== 'function' && typeof reader.openPayload !== 'function') || typeof reader.kemPublicKey !== 'string') {
     throw new Error('This DePIN identity has no reception key for the post-quantum mode');
   }
-  return reader;
+  return signer as DepinPqReader;
 }

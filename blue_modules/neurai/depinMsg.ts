@@ -29,8 +29,13 @@ export function depinNetwork(network: string): Contract.Network {
 
 /** Classic signer (RPC 6): signs requests and digests, opens bound replies. */
 export type DepinIdentity = Contract.SenderIdentity;
-/** PQ-mode member (RPC 7): signs with its address and opens format 4 with its reception key. */
-export type DepinPqReader = Contract.PqModeIdentity & Pick<Contract.ReceiveCapability, 'kemPublicKey' | 'kemKeyId' | 'decapsulate'>;
+/**
+ * PQ-mode member (RPC 7): signs with its address and opens format 4 with its
+ * reception key, or, on a NeuraiHW device, has the device open it (`openPayload`).
+ */
+export type DepinPqReader = Contract.PqModeIdentity &
+  Pick<Contract.ReceiveCapability, 'kemPublicKey' | 'kemKeyId'> &
+  (Pick<Contract.ReceiveCapability, 'decapsulate'> | { openPayload: Contract.OpenPayload });
 export type DepinPoolPin = Contract.PoolPin | Contract.PoolPinPQ;
 export type DepinPoolPinClassic = Contract.PoolPin;
 export type DepinPoolPinPQ = Contract.PoolPinPQ;

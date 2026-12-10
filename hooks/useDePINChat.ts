@@ -25,7 +25,7 @@ import type { NeuraiNetwork } from '../blue_modules/neurai';
 import { getVerifiedPool, getVerifiedPoolStats, isPqPool, poolModeOf, summarizeVerifiedPool } from '../blue_modules/neurai/depinPool';
 import { auditRecipients } from '../blue_modules/neurai/depinRecipientAudit';
 import { sendDepinGroupMessage, sendDepinPrivateMessage } from '../blue_modules/neurai/depinSend';
-import { chatSignerFor, DEVICE_PQ_UNSUPPORTED } from '../blue_modules/neurai/depinChatSigner';
+import { chatSignerFor, type DepinChatSigner } from '../blue_modules/neurai/depinChatSigner';
 import {
   explainDepinReceiveRejection,
   readableMessages,
@@ -46,14 +46,23 @@ import {
   isDeviceStopError,
   receiveDevicePage,
   sendDeviceMessage,
+  withDevicePqIdentity,
   type DeviceChannel,
+  type DevicePqChannel,
 } from '../blue_modules/neurai/depinDevice';
+import type { VerifiedPoolPQ } from '../blue_modules/neurai/depinPoolView';
 
 const DEPIN_POLL_INTERVAL_MS = 5_000;
 /** A device poll spans many serial round trips and counts against the session's per-minute budget. */
 const DEVICE_POLL_INTERVAL_MS = 10_000;
 /** Device pages are small (two rows), so a poll reads a few more of them. */
 const DEVICE_PAGES_PER_POLL = 5;
+/**
+ * Rows per page in a PQ pool through the device: the replies stay on the host,
+ * but each row the device opens is one USB round trip, so pages stay short and
+ * the chat fills in as they arrive.
+ */
+const DEVICE_PQ_PAGE_SIZE = 10;
 const PRIVATE_MSG_PREFIX = 'depin_private_msg_';
 /**
  * `@<address> text`: a private message, tagged with its recipient. Legacy
@@ -363,6 +372,22 @@ export function useDePINChat(params: {
     [device, rpc, network],
   );
 
+  /** A PQ-pool channel as the device path needs it: the session pins the channel, pool root, pool address and family. */
+  const devicePqChannel = useCallback(
+    (pool: VerifiedPoolPQ, token: string): DevicePqChannel | null =>
+      device && identity
+        ? {
+            device,
+            serviceUrl: getDepinRpcConfig(network).url,
+            token: normalizeDepinToken(token),
+            pool,
+            family: identity.family,
+            onApproval: setDeviceApprovalPending,
+          }
+        : null,
+    [device, identity, network],
+  );
+
   /** The USB link died: drop the session and let the screen offer to reconnect. */
   const handleDeviceError = useCallback(
     (err: unknown) => {
@@ -477,9 +502,8 @@ export function useDePINChat(params: {
     if (channelEpoch !== channelEpochRef.current) return;
     let caughtUp = false;
 
-    if (deviceBacked) {
-      // The device signs each request, verifies the pool's reply and opens the rows.
-      if (isPqPool(pool)) throw new Error(DEVICE_PQ_UNSUPPORTED);
+    if (deviceBacked && !isPqPool(pool)) {
+      // Classic pool: the device signs each request, verifies the pool's reply and opens the rows.
       const channel = deviceChannel(pool, selectedAsset);
       if (!channel) throw new Error('Connect the NeuraiHW device to read this channel');
       for (let page = 0; page < DEVICE_PAGES_PER_POLL; page++) {
@@ -498,23 +522,36 @@ export function useDePINChat(params: {
       return;
     }
 
-    if (!identity) throw new Error('No local DePIN signing identity');
-    // Classic pools read with the signing key; PQ pools with the reception key.
-    const receiveIdentity = await chatSignerFor(identity, network, poolModeOf(pool));
-    for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
+    // Classic pools read with the signing key; PQ pools with the reception key,
+    // which a hardware wallet keeps on the device: its session is the identity.
+    let readWith: <T>(op: (reader: DepinChatSigner) => Promise<T>) => Promise<T>;
+    if (deviceBacked) {
+      const channel = devicePqChannel(pool as VerifiedPoolPQ, selectedAsset);
+      if (!channel) throw new Error('Connect the NeuraiHW device to read this channel');
+      readWith = op => withDevicePqIdentity(channel, op);
+    } else {
+      if (!identity) throw new Error('No local DePIN signing identity');
+      const receiveIdentity = await chatSignerFor(identity, network, poolModeOf(pool));
+      readWith = op => op(receiveIdentity);
+    }
+    const pageLimit = deviceBacked ? DEVICE_PQ_PAGE_SIZE : 100;
+    const pages = deviceBacked ? DEVICE_PAGES_PER_POLL : MAX_PAGES_PER_POLL;
+    for (let page = 0; page < pages; page++) {
       const previousCursor = cursorRef.current;
       try {
-        const result = await receiveDepinPage({
-          call: rpc as unknown as RawRpcCall,
-          identity: receiveIdentity,
-          token: normalizeDepinToken(selectedAsset),
-          pool,
-          network,
-          previous: challengeRef.current,
-          cursor: previousCursor,
-          limit: 100,
-          refreshPool: () => getVerifiedPool({ call: rpc as unknown as RawRpcCall, network, url: getDepinRpcConfig(network).url }),
-        });
+        const result = await readWith(reader =>
+          receiveDepinPage({
+            call: rpc as unknown as RawRpcCall,
+            identity: reader,
+            token: normalizeDepinToken(selectedAsset),
+            pool,
+            network,
+            previous: challengeRef.current,
+            cursor: previousCursor,
+            limit: pageLimit,
+            refreshPool: () => getVerifiedPool({ call: rpc as unknown as RawRpcCall, network, url: getDepinRpcConfig(network).url }),
+          }),
+        );
         if (channelEpoch !== channelEpochRef.current) return;
         pool = result.pool;
         challengeRef.current = result.next;
@@ -547,6 +584,7 @@ export function useDePINChat(params: {
     ingestItems,
     deviceBacked,
     deviceChannel,
+    devicePqChannel,
     canCrypt,
     walletID,
   ]);
@@ -680,8 +718,7 @@ export function useDePINChat(params: {
 
       // A private message goes to one holder and to us, and to nobody else. A
       // group message is resolved and encrypted to every holder by the library.
-      if (deviceBacked) {
-        if (isPqPool(pool)) throw new Error(DEVICE_PQ_UNSUPPORTED);
+      if (deviceBacked && !isPqPool(pool)) {
         const channel = deviceChannel(pool, selectedAsset);
         if (!channel) throw new Error('Connect the NeuraiHW device to send');
         let deviceSent: { messageHash: string };
@@ -695,10 +732,9 @@ export function useDePINChat(params: {
         return deviceSent.messageHash;
       }
 
-      const chatIdentity = await chatSignerFor(identity, network, poolModeOf(pool));
-      const sent =
+      const sendWith = (chatIdentity: DepinChatSigner) =>
         isPrivate && targetAddress
-          ? await sendDepinPrivateMessage({
+          ? sendDepinPrivateMessage({
               call: rpc as unknown as RawRpcCall,
               pool,
               identity: chatIdentity,
@@ -708,9 +744,8 @@ export function useDePINChat(params: {
               timestamp,
               network,
               senderPubKey,
-              privateKey: String(identity.wif),
             })
-          : await sendDepinGroupMessage({
+          : sendDepinGroupMessage({
               call: rpc as unknown as RawRpcCall,
               pool,
               identity: chatIdentity,
@@ -719,6 +754,20 @@ export function useDePINChat(params: {
               timestamp,
               network,
             });
+      let sent: Awaited<ReturnType<typeof sendWith>>;
+      if (deviceBacked) {
+        // PQ pool: the SDK builds and seals as for a software key; the device signs.
+        const channel = devicePqChannel(pool as VerifiedPoolPQ, selectedAsset);
+        if (!channel) throw new Error('Connect the NeuraiHW device to send');
+        try {
+          sent = await withDevicePqIdentity(channel, sendWith);
+        } catch (err) {
+          handleDeviceError(err);
+          throw err;
+        }
+      } else {
+        sent = await sendWith(await chatSignerFor(identity, network, poolModeOf(pool)));
+      }
       const result = sent.messageHash;
 
       // Local bookkeeping is now only a convenience: the `@address` tag travels
@@ -743,6 +792,7 @@ export function useDePINChat(params: {
       deviceBacked,
       canCrypt,
       deviceChannel,
+      devicePqChannel,
       handleDeviceError,
     ],
   );

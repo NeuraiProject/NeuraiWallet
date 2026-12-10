@@ -1043,7 +1043,6 @@
     "pool_changed_unknown": "No se pudo leer la nueva identidad. Inténtalo más tarde o cambia de servidor.",
     "pool_changed_trust": "Confiar en la nueva identidad",
     "mode_classic_rejects_pq": "Este servidor DePIN funciona en modo clásico, que no acepta direcciones post-cuánticas. Elige un servidor en modo post-cuántico.",
-    "mode_device_pq": "Este servidor DePIN funciona en modo post-cuántico, que las carteras hardware todavía no admiten. Usa una cartera con palabras de recuperación o un servidor en modo clásico.",
     "info_mode": "Modo",
     "info_mode_pq": "Post-cuántico (ML-KEM-768)",
     "info_mode_classic": "Clásico",

@@ -240,7 +240,6 @@
     "pool_changed_unknown": "The new identity could not be read. Try again later, or change the server.",
     "pool_changed_trust": "Trust the new identity",
     "mode_classic_rejects_pq": "This DePIN server runs the classic mode, which does not accept post-quantum addresses. Choose a server in the post-quantum mode.",
-    "mode_device_pq": "This DePIN server runs the post-quantum mode, which hardware wallets do not support yet. Use a wallet with recovery words, or a server in the classic mode.",
     "info_mode": "Mode",
     "info_mode_pq": "Post-quantum (ML-KEM-768)",
     "info_mode_classic": "Classic",
