@@ -1,8 +1,9 @@
 /**
- * BIP32 public derivation from an account xpub, for legacy (ECDSA P2PKH)
- * hardware wallets. The NeuraiHW device exposes its account extended public key
- * (`m/44'/coin'/0'`) via `get_bip32_pubkey`; the app derives receive (`0/i`) and
- * change (`1/i`) addresses from it without involving the device.
+ * BIP32 public derivation from an account xpub, for the secp256k1 hardware
+ * wallets: Legacy (P2PKH, `m/44'/coin'/0'`) and ECDSA (strict witness v3,
+ * `m/84'/coin'/0'`). The NeuraiHW device exposes its account extended public
+ * key via `get_bip32_pubkey`; the app derives receive (`0/i`) and change
+ * (`1/i`) addresses from it without involving the device.
  *
  * Implemented with `@noble` + `@scure/base` (already present) — no new
  * dependency. Only non-hardened CKDpub is needed (`0/i`, `1/i`), so the public
@@ -18,9 +19,7 @@ import { Point } from '@noble/secp256k1';
 import { publicKeyToAddress } from '@neuraiproject/neurai-key';
 
 import type { NeuraiChainType } from '../neurai';
-
-/** neurai-key 5 network for Legacy P2PKH encoding (`xna` / `xna-test` are ECDSA witness v3 there). */
-type LegacyNetwork = 'xna-legacy' | 'xna-legacy-test';
+import { ecdsaKeyNetworkFor, legacyKeyNetworkFor } from '../neurai/keyNetwork';
 
 const b58c = base58check(sha256);
 
@@ -65,12 +64,18 @@ function ckdPub(node: Bip32Node, index: number): Bip32Node {
   return { chainCode: IR, pubkey: childPoint.toRawBytes(true) };
 }
 
-/** Map our internal chain id to the neurai-key legacy network. */
-function legacyNetworkFor(chain: NeuraiChainType): LegacyNetwork {
-  return chain.includes('test') ? 'xna-legacy-test' : 'xna-legacy';
+/**
+ * neurai-key 5 network that encodes the addresses of `chain`: `xna-legacy*`
+ * (P2PKH) for the Legacy chains, `xna` / `xna-test` (witness v3) for the ECDSA
+ * ones. PQ chains have no xpub.
+ */
+function keyNetworkFor(chain: NeuraiChainType) {
+  const network = legacyKeyNetworkFor(chain) ?? ecdsaKeyNetworkFor(chain);
+  if (!network) throw new Error(`Chain ${chain} has no secp256k1 HD tree`);
+  return network;
 }
 
-export interface DerivedLegacyAddress {
+export interface DerivedHdAddress {
   address: string;
   /** Compressed secp256k1 public key (hex). */
   pubkeyHex: string;
@@ -80,14 +85,16 @@ export interface DerivedLegacyAddress {
 }
 
 /**
- * Derive a legacy P2PKH address (and its pubkey) from the account xpub at
- * `change/index` (relative to the account node `m/44'/coin'/0'`).
+ * Derive the address (and its pubkey) at `change/index` of the account xpub,
+ * encoded for `chain`: Legacy P2PKH for `xna` / `xna-test`, strict ECDSA
+ * witness v3 (`nq1r…` / `tnq1r…`) for `xna-ecdsa` / `xna-ecdsa-test`.
  */
-export function deriveLegacyAddress(xpub: string, chain: NeuraiChainType, change: 0 | 1, index: number): DerivedLegacyAddress {
+export function deriveHdAddress(xpub: string, chain: NeuraiChainType, change: 0 | 1, index: number): DerivedHdAddress {
+  const network = keyNetworkFor(chain);
   const account = decodeXpub(xpub);
   const branch = ckdPub(account, change);
   const leaf = ckdPub(branch, index);
   const pubkeyHex = Buffer.from(leaf.pubkey).toString('hex');
-  const address = publicKeyToAddress(legacyNetworkFor(chain), leaf.pubkey);
+  const address = publicKeyToAddress(network, leaf.pubkey);
   return { address, pubkeyHex, change, index };
 }

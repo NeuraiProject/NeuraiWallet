@@ -2,7 +2,7 @@ import { Transaction, Psbt } from 'bitcoinjs-lib';
 import { NeuraiESP32, INeuraiTransport, encodeDestinationScript } from '@neuraiproject/neurai-sign-esp32/react-native';
 import { NeuraiHardwareWallet } from '../../class/wallets/neurai-hardware-wallet';
 import { getPQAuthScriptAddress } from '@neuraiproject/neurai-key';
-import { deriveLegacyAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
+import { deriveHdAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
 import { RpcBackend } from '../../blue_modules/neurai/RpcBackend';
 
 // The device signs generic AuthScript witness v1 (`tnc1p…`) inputs, not the
@@ -12,7 +12,7 @@ const deviceAuthScriptAddress = () =>
     .address;
 
 const xpub = 'xpub661MyMwAqRbcGmUDQVKxmhEESB5xTk8hbsdTSV3Pmhm3HE9Fj3s45R9Y8LwyaQWjXXPytZjuhTKSyCBPeNrB1VVWQq1HCvjbEZ27k44oNmg';
-const recipient = deriveLegacyAddress(xpub, 'xna-test', 0, 9).address;
+const recipient = deriveHdAddress(xpub, 'xna-test', 0, 9).address;
 
 function fixture(amount: bigint, keyType: 'legacy' | 'pq' = 'legacy', address?: string) {
   const wallet = new NeuraiHardwareWallet();
@@ -21,7 +21,7 @@ function fixture(amount: bigint, keyType: 'legacy' | 'pq' = 'legacy', address?: 
   wallet.xpub = keyType === 'legacy' ? xpub : '';
   wallet.accountPath = "m/44'/1'/0'";
   wallet.hwFingerprint = '168dd603';
-  wallet.address = address ?? deriveLegacyAddress(xpub, 'xna-test', 0, 0).address;
+  wallet.address = address ?? deriveHdAddress(xpub, 'xna-test', 0, 0).address;
   const previous = new Transaction();
   previous.addInput(Buffer.alloc(32, 1), 0);
   previous.addOutput(encodeDestinationScript(wallet.address), amount);

@@ -23,7 +23,7 @@ import { useStorage } from '../../hooks/context/useStorage';
 import { useExtendedNavigation } from '../../hooks/useExtendedNavigation';
 import { useScreenProtect } from '../../hooks/useScreenProtect';
 import { NeuraiHardwareWallet } from '../../class/wallets/neurai-hardware-wallet';
-import { deriveLegacyAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
+import { deriveHdAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
 import { useNeuraiHwDevice } from '../../blue_modules/neurai-hw/useNeuraiHwDevice';
 import { defaultHardwareWalletLabel } from '../../blue_modules/neurai-hw/walletLabel';
 import {
@@ -38,6 +38,13 @@ import NeuraiLoader from '../../components/NeuraiLoader';
 import ScreenProtectionGate from '../../components/ScreenProtectionGate';
 
 const networkLabel = (chain: string): string => (chain.includes('test') ? 'Neurai Testnet' : 'Neurai');
+
+/** Key scheme shown on the review step. Technical names, not translated. */
+const KEY_TYPE_SUMMARY: Record<NeuraiHardwareWallet['keyType'], string> = {
+  legacy: 'Legacy (ECDSA P2PKH)',
+  ecdsa: 'ECDSA (witness v3)',
+  pq: 'Post-Quantum (ML-DSA-44)',
+};
 
 const NETWORKS: SettingsSegment<SetupNetwork>[] = [
   { value: 'mainnet', label: loc.wallets.neurai_network_mainnet, icon: 'public', testID: 'HardwareMainnet' },
@@ -142,19 +149,20 @@ const AddHardwareWallet: React.FC = () => {
     }
 
     const info = await device.getInfo(); // requires on-device approval
-    const isPQ = (info.key_type ?? 'legacy') === 'pq';
+    const deviceKeyType = info.key_type ?? 'legacy';
     const wallet = new NeuraiHardwareWallet();
 
-    if (isPQ) {
+    if (deviceKeyType === 'pq') {
       // PQ: a single address. `get_address` carries the pubkey + commitment.
       const addr = await device.getAddress(); // user confirms on the device
       wallet.setFromDeviceInfo(info, addr);
     } else {
-      // Legacy: import the account xpub and manage addresses with HD derivation.
+      // Legacy (m/44', P2PKH) or ECDSA (m/84', witness v3): import the account
+      // xpub and manage addresses with HD derivation.
       const bip32 = await device.getBip32Pubkey(); // user confirms on the device
       const addr = {
         status: 'success',
-        type: 'legacy' as const,
+        type: deviceKeyType,
         address: info.address,
         pubkey: info.pubkey,
         path: info.path,
@@ -162,7 +170,7 @@ const AddHardwareWallet: React.FC = () => {
       wallet.setFromDeviceInfo(info, addr, bip32);
       // Validate the whole derivation pipeline against the device: the address
       // derived from the xpub at 0/0 must equal the device's own address.
-      const check = deriveLegacyAddress(wallet.xpub, wallet.network, 0, 0);
+      const check = deriveHdAddress(wallet.xpub, wallet.network, 0, 0);
       if (check.address !== info.address) {
         throw new Error(loc.wallets.hardware_derivation_mismatch);
       }
@@ -222,9 +230,9 @@ const AddHardwareWallet: React.FC = () => {
     }
   }, [phase, connect, error, closeConnection, buildWalletFromDevice, stageForReview]);
 
-  // Wizard selectors. PQ keys are testnet-only (the firmware enforces it): on
-  // mainnet the PQ option is off, and going back to mainnet picks Legacy, so an
-  // invalid combination never reaches the device.
+  // Wizard selectors. ECDSA and PQ keys are testnet-only (the firmware enforces
+  // it): on mainnet those options are off, and going back to mainnet picks
+  // Legacy, so an invalid combination never reaches the device.
   const onChangeNetwork = useCallback((next: SetupNetwork) => {
     setNetwork(next);
     if (next === 'mainnet') setKeyType('legacy');
@@ -418,6 +426,16 @@ const AddHardwareWallet: React.FC = () => {
             testID="HardwareKeyLegacy"
           />
           <ConnectOption
+            icon={walletKindIconOf('ecdsa')}
+            title={loc.wallets.hardware_keytype_ecdsa}
+            subtitle={network === 'mainnet' ? loc.wallets.add_testnet_only : loc.wallets.hardware_keytype_ecdsa_explain}
+            selected={keyType === 'ecdsa'}
+            disabled={network === 'mainnet'}
+            onPress={() => onChangeKeyType('ecdsa')}
+            divider
+            testID="HardwareKeyECDSA"
+          />
+          <ConnectOption
             icon={walletKindIconOf('pq')}
             title={loc.wallets.hardware_keytype_pq}
             subtitle={network === 'mainnet' ? loc.wallets.add_testnet_only : loc.wallets.hardware_keytype_pq_explain}
@@ -491,9 +509,9 @@ const AddHardwareWallet: React.FC = () => {
         <SettingsCard>
           <ConnectInfoRow icon="public" title={loc.wallets.hardware_field_network} subtitle={networkLabel(pending.network)} />
           <ConnectInfoRow
-            icon={walletKindIconOf(pending.keyType === 'pq' ? 'pq' : 'hd')}
+            icon={walletKindIconOf(pending.keyType === 'legacy' ? 'hd' : pending.keyType)}
             title={loc.wallets.hardware_field_type}
-            subtitle={pending.keyType === 'pq' ? 'Post-Quantum (ML-DSA-44)' : 'Legacy (ECDSA P2PKH)'}
+            subtitle={KEY_TYPE_SUMMARY[pending.keyType]}
             divider
           />
           <ConnectInfoRow icon="qr-code-2" title={loc.wallets.hardware_field_address} detail={pending.address} detailFull divider />

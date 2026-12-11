@@ -3,17 +3,18 @@ import { parseRawSats, parseMoneySats, satsToXna, xnaToSats, compareSats, amount
  * External-signing Neurai hardware wallet (NeuraiHW / ESP32 over USB).
  *
  * Watch-only wallet over a device that holds the keys; the app never has a
- * mnemonic or private key. Two modes, by the device's `key_type`:
+ * mnemonic or private key. Three modes, by the device's `key_type`:
  *
- *  - **pq** (ML-DSA-44 / AuthScript): a SINGLE reused address (`nq1…`/`tnq1…`).
+ *  - **pq** (ML-DSA-44 / AuthScript): a SINGLE reused address (`nc1p…`/`tnc1p…`).
  *    The device exposes one pubkey; signing uses `sign_tx` (raw transaction).
  *
- *  - **legacy** (ECDSA P2PKH): a full **HD account** imported from the device's
- *    account xpub (`get_bip32_pubkey`, `m/44'/coin'/0'`). The app derives
- *    receive (`0/i`) and change (`1/i`) addresses from the xpub, discovers used
- *    ones by gap limit, and watches them all. Signing builds a PSBT with
- *    per-input derivation paths and uses `sign_psbt` (the device signs each
- *    input from its root key via the embedded paths).
+ *  - **legacy** (secp256k1 P2PKH) and **ecdsa** (secp256k1 strict witness v3,
+ *    `tnq1r…`, testnet only): a full **HD account** imported from the device's
+ *    account xpub (`get_bip32_pubkey`, `m/44'/coin'/0'` or `m/84'/coin'/0'`).
+ *    The app derives receive (`0/i`) and change (`1/i`) addresses from the
+ *    xpub, discovers used ones by gap limit, and watches them all. Signing
+ *    builds a PSBT with per-input derivation paths and uses `sign_psbt` (the
+ *    device signs each input from its root key via the embedded paths).
  *
  * Balance / history / UTXOs are fetched per-address through the normal backend
  * (no engine bootstrap).
@@ -44,7 +45,7 @@ import { createStandardAssetTransferTransaction, createPaymentTransaction } from
 
 import { markerForChain } from '../../blue_modules/neurai/assetMarker';
 
-import { chainFor, NeuraiChainType, WalletKind } from '../../blue_modules/neurai';
+import { chainFor, isTestnetChain, NeuraiChainType, WalletKind } from '../../blue_modules/neurai';
 import { emitWalletChanged } from '../../blue_modules/neurai/eventBus';
 import { getAssetType } from '../../blue_modules/neurai/assetUtils';
 import { estimateNeuraiFeeSats } from '../../blue_modules/neurai/feeEstimate';
@@ -53,7 +54,7 @@ import { AbstractNeuraiWallet, type NeuraiAddressEntry } from './abstract-neurai
 import { walletIdV2 } from './wallet-id';
 import { withDevice } from '../../blue_modules/neurai-hw/deviceQueue';
 import { assertSignedMatchesDraft } from '../../blue_modules/neurai-hw/verifySignedTx';
-import { deriveLegacyAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
+import { deriveHdAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
 
 /** Minimal UTXO shape returned by `getaddressutxos`. */
 interface HwUtxo {
@@ -108,7 +109,7 @@ export interface NeuraiHwUnsignedSend {
   /** PQ: raw unsigned transaction hex + per-input metadata for `sign_tx`. */
   rawTxHex?: string;
   inputs?: IPQSignInput[];
-  /** Legacy: base64 PSBT for `sign_psbt`. */
+  /** Legacy / ECDSA: base64 PSBT for `sign_psbt`. */
   psbtBase64?: string;
   /** Present for an asset transfer: the token name and amount (full units). */
   asset?: { name: string; amount: string };
@@ -122,6 +123,22 @@ function chainForDevice(network: string | undefined, keyType: WalletKind): Neura
   return chainFor(isTestnet ? 'testnet' : 'mainnet', keyType);
 }
 
+/** Wallet kind of a device `key_type`; firmware without the field is Legacy. */
+function keyTypeOfDevice(keyType: string | undefined): WalletKind {
+  return keyType === 'pq' || keyType === 'ecdsa' ? keyType : 'legacy';
+}
+
+/**
+ * Synthetic prevout scripts for the fee estimator, which sizes an input by the
+ * kind of its script and needs a whole one: a bare `5120` prefix is not
+ * recognised and would be sized as a P2PKH input.
+ */
+const FEE_INPUT_SCRIPT: Record<WalletKind, string> = {
+  legacy: '76a914' + '00'.repeat(20) + '88ac',
+  ecdsa: '5320' + '00'.repeat(32),
+  pq: '5120' + '00'.repeat(32),
+};
+
 export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
   static readonly type = 'NeuraiHardware';
   static readonly typeReadable = HARDWARE_WALLET_TYPE_READABLE;
@@ -130,11 +147,11 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
   // @ts-ignore: override
   public readonly typeReadable = NeuraiHardwareWallet.typeReadable;
 
-  /** Device key type: `pq` or `legacy`. Persisted. */
+  /** Device key type: `legacy`, `ecdsa` or `pq`. Persisted. */
   keyType: WalletKind;
-  /** Primary address: the PQ address (pq) or the current receive address (legacy). Persisted. */
+  /** Primary address: the PQ address (pq) or the current receive address (legacy / ecdsa). Persisted. */
   address: string;
-  /** Device public key (hex): raw ML-DSA-44 (pq) or compressed secp256k1 of the primary address (legacy). Persisted. */
+  /** Device public key (hex): raw ML-DSA-44 (pq) or compressed secp256k1 of the primary address (legacy / ecdsa). Persisted. */
   pubkey: string;
   /** PQ only: 32-byte AuthScript commitment (hex). Persisted. */
   commitment: string;
@@ -142,13 +159,13 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
   witnessScript: string;
   /** PQ only: AuthScript auth type. Persisted. */
   authType: number;
-  /** Device leaf derivation path (pq) / primary receive path (legacy). Persisted. */
+  /** Device leaf derivation path (pq) / primary receive path (legacy / ecdsa). Persisted. */
   hwPath: string;
   /** Device master fingerprint (hex). Persisted; identity check + PSBT bip32. */
   hwFingerprint: string;
-  /** Legacy only: account extended public key (`m/44'/coin'/0'`). Persisted. */
+  /** Legacy / ECDSA only: account extended public key (`m/44'/coin'/0'` / `m/84'/coin'/0'`). Persisted. */
   xpub: string;
-  /** Legacy only: account derivation path, e.g. `m/44'/1900'/0'`. Persisted. */
+  /** Legacy / ECDSA only: account derivation path, e.g. `m/44'/1900'/0'` or `m/84'/1'/0'`. Persisted. */
   accountPath: string;
 
   // Runtime-only HD caches (non-enumerable: never serialized).
@@ -253,15 +270,16 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
   /**
    * The address the device signs messages with. `sign_message` on the
    * firmware has no path argument: it always uses the account key, which for
-   * a legacy device is the leaf `m/44'/coin'/0'/0/0`, and answers with that
-   * leaf's address. Exposing the first unused receive address to Connect
-   * would work only until the wallet receives its first funds; after that the
-   * device's signature would no longer verify against the session address.
+   * a legacy device is the leaf `m/44'/coin'/0'/0/0` (`m/84'/coin'/0'/0/0`
+   * for an ECDSA one), and answers with that leaf's address. Exposing the
+   * first unused receive address to Connect would work only until the wallet
+   * receives its first funds; after that the device's signature would no
+   * longer verify against the session address.
    * PQ devices have a single address, so the two notions coincide.
    */
   async getConnectAddressAsync(): Promise<string> {
     if (this.keyType === 'pq') return this.address;
-    return this._legacyIndexZeroAddress() ?? this.address;
+    return this._hdIndexZeroAddress() ?? this.address;
   }
 
   async getChangeAddressAsync(): Promise<string> {
@@ -283,7 +301,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     return this.getCachedAddresses();
   }
 
-  /** The device's address, or the discovered window of a Legacy device: receive addresses, then change. */
+  /** The device's address, or the discovered window of an HD device: receive addresses, then change. */
   getAddressEntries(): NeuraiAddressEntry[] {
     return this.getCachedAddresses().map(address => {
       const meta = this._addrMeta.get(address);
@@ -297,14 +315,14 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
   }
 
   async loadAddresses(): Promise<void> {
-    if (this.keyType === 'legacy') await this._ensureDiscovered();
+    if (this.keyType !== 'pq') await this._ensureDiscovered();
   }
 
   weOwnAddress(address: string): boolean {
     if (this.keyType === 'pq') return !!this.address && address === this.address;
     // Index 0 is what Connect sessions are settled on; it must be recognised
     // before HD discovery has run (a session request can arrive at any time).
-    return this._addrMeta.has(address) || address === this.address || address === this._legacyIndexZeroAddress();
+    return this._addrMeta.has(address) || address === this.address || address === this._hdIndexZeroAddress();
   }
 
   async prewarmEngine(): Promise<void> {
@@ -342,27 +360,27 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     emitWalletChanged(this.getID());
   }
 
-  // ---------- HD discovery (legacy) ------------------------------------------------
+  // ---------- HD discovery (legacy / ecdsa) ---------------------------------------
 
-  /** Memo of `m/44'/coin'/0'/0/0`, keyed by the xpub it was derived from. */
+  /** Memo of the account's `0/0` address, keyed by the xpub it was derived from. */
   private _indexZero?: { xpub: string; address: string };
 
   /**
-   * The legacy leaf at index 0 of the receive branch: the key the device's
+   * The leaf at index 0 of the receive branch: the key the device's
    * `sign_message` uses. Derived from the persisted xpub, never read from
    * `this.address`, which discovery overwrites with the first unused address.
    */
-  private _legacyIndexZeroAddress(): string | undefined {
-    if (this.keyType !== 'legacy' || !this.xpub) return undefined;
+  private _hdIndexZeroAddress(): string | undefined {
+    if (this.keyType === 'pq' || !this.xpub) return undefined;
     if (this._indexZero?.xpub !== this.xpub) {
       this._indexZero = { xpub: this.xpub, address: this._deriveAndCache(0, 0).address };
     }
     return this._indexZero.address;
   }
 
-  /** Derive a legacy address + cache its metadata. */
+  /** Derive an HD address + cache its metadata. */
   private _deriveAndCache(change: 0 | 1, index: number): { address: string; pubkeyHex: string } {
-    const d = deriveLegacyAddress(this.xpub, this.network, change, index);
+    const d = deriveHdAddress(this.xpub, this.network, change, index);
     this._addrMeta.set(d.address, {
       change,
       index,
@@ -406,7 +424,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
 
   /** Discover and cache the watched address window for the HD account. */
   private async _ensureDiscovered(): Promise<void> {
-    if (this.keyType !== 'legacy' || !this.xpub) return;
+    if (this.keyType === 'pq' || !this.xpub) return;
     if (this._watched.length && Date.now() - this._discoveredAt < DISCOVERY_TTL_MS) return;
 
     const [external, internal] = await Promise.all([this._scanBranch(0), this._scanBranch(1)]);
@@ -423,10 +441,10 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
    * Populate this wallet from device responses.
    * @param info  `getInfo()` — network, master fingerprint, key type.
    * @param addr  `getAddress()` — the leaf address/pubkey (and PQ commitment).
-   * @param bip32 `get_bip32_pubkey()` — required for legacy: the account xpub.
+   * @param bip32 `get_bip32_pubkey()` — required for legacy / ecdsa: the account xpub.
    */
   setFromDeviceInfo(info: IDeviceInfo, addr: IAddressResponse, bip32?: IBip32PubkeyResponse): void {
-    this.keyType = (addr.type ?? info.key_type ?? 'legacy') === 'pq' ? 'pq' : 'legacy';
+    this.keyType = keyTypeOfDevice(addr.type ?? info.key_type);
     this.network = chainForDevice(info.network, this.keyType);
     // Old firmware reports the generic AuthScript v1 address as `nq1p…` /
     // `tnq1p…`; nodes and libraries only accept the `nc1p…` / `tnc1p…` form.
@@ -442,7 +460,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     this.masterFingerprint = Number.isNaN(fp) ? 0 : fp;
     this._derivationPath = this.hwPath;
 
-    if (this.keyType === 'legacy') {
+    if (this.keyType !== 'pq') {
       this.xpub = bip32?.bip32_pubkey ?? '';
       this.accountPath = bip32?.path ?? '';
     }
@@ -465,7 +483,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     const rate = await this._resolveFeeRate(opts?.feeRate);
 
     if (this.keyType === 'pq') return this._buildPqSend(toAddress, amountSats, rate, sendMax);
-    return this._buildLegacySend(toAddress, amountSats, rate, sendMax);
+    return this._buildHdSend(toAddress, amountSats, rate, sendMax);
   }
 
   private async _buildPqSend(toAddress: string, amountSats: bigint, rate: number, sendMax: boolean): Promise<NeuraiHwUnsignedSend> {
@@ -505,10 +523,10 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
   }
 
   private _estimatePqFee(inputs: number, outputs: string[], rate: number): bigint {
-    return estimateNeuraiFeeSats(Array(inputs).fill('5120'), outputs, rate / 100_000);
+    return estimateNeuraiFeeSats(Array(inputs).fill(FEE_INPUT_SCRIPT.pq), outputs, rate / 100_000);
   }
 
-  private async _buildLegacySend(toAddress: string, amountSats: bigint, rate: number, sendMax: boolean): Promise<NeuraiHwUnsignedSend> {
+  private async _buildHdSend(toAddress: string, amountSats: bigint, rate: number, sendMax: boolean): Promise<NeuraiHwUnsignedSend> {
     await this._ensureDiscovered();
     const rawUtxos = await this._spendableUtxos(this._watched);
     const utxos = rawUtxos
@@ -526,7 +544,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
       // Spend every UTXO into a single output; no change.
       selected = utxos;
       inSats = utxos.reduce((s, u) => s + u.satoshis, 0n);
-      fee = this._estimateLegacyFee(selected.length, [toAddress], rate);
+      fee = this._estimateHdFee(selected.length, [toAddress], rate);
       amountToSend = inSats - fee;
       if (amountToSend <= 0) throw new Error('Balance too low to cover the network fee');
       changeSats = 0n;
@@ -538,7 +556,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
       for (const u of utxos) {
         selected.push(u);
         inSats += u.satoshis;
-        fee = this._estimateLegacyFee(selected.length, [toAddress, changeAddr], rate);
+        fee = this._estimateHdFee(selected.length, [toAddress, changeAddr], rate);
         if (inSats >= amountSats + fee) break;
       }
       if (inSats < amountSats + fee) throw new Error('Insufficient funds (including fee)');
@@ -575,11 +593,11 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     }
 
     const psbtBase64 = buildPSBTFromRawTransaction({
-      network: this.network as NetworkType,
+      network: this._psbtNetwork(),
       rawUnsignedTransaction,
       inputs,
     });
-    return { keyType: 'legacy', psbtBase64, feeSats: inSats - amountToSend - changeSats, amountSats: amountToSend };
+    return { keyType: this.keyType, psbtBase64, feeSats: inSats - amountToSend - changeSats, amountSats: amountToSend };
   }
 
   // ---------- device-signed asset transfer -----------------------------------------
@@ -596,7 +614,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     amount = amountFromInput(amount);
     const feeRateXnaPerKb = await this.estimateFeeRate();
     if (this.keyType === 'pq') return this._buildPqAssetSend(toAddress, assetName, amount, feeRateXnaPerKb);
-    return this._buildLegacyAssetSend(toAddress, assetName, amount, feeRateXnaPerKb);
+    return this._buildHdAssetSend(toAddress, assetName, amount, feeRateXnaPerKb);
   }
 
   /** Use the selected node endpoint for complete scripts and exclude pending spends. */
@@ -638,13 +656,13 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     const assetChangeRaw = selectedAsset.reduce((s, u) => s + u.satoshis, 0n) - amountRaw;
 
     // PQ-sized fee: the WSS UTXO scripts aren't populated, so feed synthetic
-    // `5120` (AuthScript) prefixes to the estimator. Local fee policy.
+    // AuthScript v1 scripts to the estimator. Local fee policy.
     const outAddrs = (xnaChange: boolean) => [
       { address: toAddress, assetName },
       ...(assetChangeRaw > 0 ? [{ address: this.address, assetName }] : []),
       ...(xnaChange ? [this.address] : []),
     ];
-    const pqScripts = (n: number) => Array.from({ length: n }, () => '5120');
+    const pqScripts = (n: number) => Array.from({ length: n }, () => FEE_INPUT_SCRIPT.pq);
     let selectedXna = [xnaUtxos[0]];
     let feeSats = estimateNeuraiFeeSats(pqScripts(selectedAsset.length + selectedXna.length), outAddrs(true), feeRateXnaPerKb);
     selectedXna = pickUtxos(xnaUtxos, feeSats + changeDustSats(this.address));
@@ -697,7 +715,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     return { keyType: 'pq', rawTxHex: built.rawTx, inputs, feeSats, amountSats: 0n, asset: { name: assetName, amount }, display };
   }
 
-  private async _buildLegacyAssetSend(
+  private async _buildHdAssetSend(
     toAddress: string,
     assetName: string,
     amount: string,
@@ -721,11 +739,11 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
       ...(assetChangeRaw > 0 ? [{ address: changeAddr, assetName }] : []),
       ...(xnaChange ? [changeAddr] : []),
     ];
-    const legacyScripts = (n: number) => Array.from({ length: n }, () => '76a914');
+    const hdScripts = (n: number) => Array.from({ length: n }, () => FEE_INPUT_SCRIPT[this.keyType]);
     let selectedXna = [ownedXna[0]];
-    let feeSats = estimateNeuraiFeeSats(legacyScripts(selectedAsset.length + selectedXna.length), outAddrs(true), feeRateXnaPerKb);
+    let feeSats = estimateNeuraiFeeSats(hdScripts(selectedAsset.length + selectedXna.length), outAddrs(true), feeRateXnaPerKb);
     selectedXna = pickUtxos(ownedXna, feeSats + changeDustSats(changeAddr));
-    feeSats = estimateNeuraiFeeSats(legacyScripts(selectedAsset.length + selectedXna.length), outAddrs(true), feeRateXnaPerKb);
+    feeSats = estimateNeuraiFeeSats(hdScripts(selectedAsset.length + selectedXna.length), outAddrs(true), feeRateXnaPerKb);
     const xnaIn = selectedXna.reduce((s, u) => s + u.satoshis, 0n);
     let xnaChangeSats = xnaIn - feeSats;
     if (xnaChangeSats < 0) throw new Error('Balance too low to cover the network fee');
@@ -742,7 +760,6 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     if (xnaChangeSats > 0) payments.push({ address: changeAddr, valueSats: BigInt(xnaChangeSats) });
 
     const allInputs = [...selectedAsset, ...selectedXna];
-    if (this.keyType === 'pq' && allInputs.length > 4) throw new Error('The hardware PQ signer supports at most four inputs');
     const built = createStandardAssetTransferTransaction({
       inputs: allInputs.map(u => ({ txid: u.txid, vout: u.outputIndex })),
       payments,
@@ -779,12 +796,12 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     });
 
     const psbtBase64 = buildPSBTFromRawTransaction({
-      network: this.network as NetworkType,
+      network: this._psbtNetwork(),
       rawUnsignedTransaction: built.rawTx,
       inputs,
       display,
     });
-    return { keyType: 'legacy', psbtBase64, feeSats, amountSats: 0n, asset: { name: assetName, amount }, display };
+    return { keyType: this.keyType, psbtBase64, feeSats, amountSats: 0n, asset: { name: assetName, amount }, display };
   }
 
   async signWithDevice(device: NeuraiESP32, unsigned: NeuraiHwUnsignedSend): Promise<{ signedHex: string; txId: string }> {
@@ -817,7 +834,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
       }
 
       const signed = await device.signPsbt(unsigned.psbtBase64!, unsigned.display);
-      const { txHex, txId } = finalizeSignedPSBT(unsigned.psbtBase64!, signed.psbt, this.network as NetworkType);
+      const { txHex, txId } = finalizeSignedPSBT(unsigned.psbtBase64!, signed.psbt, this._psbtNetwork());
       if (!txHex) throw new Error('Could not finalize the signed transaction');
       return { signedHex: txHex, txId };
     });
@@ -831,12 +848,21 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     return Math.max(1, Math.ceil((xnaPerKb * 1e8) / 1000));
   }
 
-  private _estimateLegacyFee(inputs: number, outputs: string[], satPerByte: number): bigint {
-    return estimateNeuraiFeeSats(Array(inputs).fill('76a914'), outputs, satPerByte / 100_000);
+  private _estimateHdFee(inputs: number, outputs: string[], satPerByte: number): bigint {
+    return estimateNeuraiFeeSats(Array(inputs).fill(FEE_INPUT_SCRIPT[this.keyType]), outputs, satPerByte / 100_000);
+  }
+
+  /**
+   * neurai-sign-esp32 network of the PSBT flow. Its `xna` / `xna-test` are the
+   * secp256k1 chains: they serve Legacy and ECDSA wallets alike, since the
+   * address family of each input and output comes from its script.
+   */
+  private _psbtNetwork(): NetworkType {
+    return isTestnetChain(this.network) ? 'xna-test' : 'xna';
   }
 
   private async _fetchRawTx(txid: string): Promise<string> {
-    // Legacy PSBT inputs need the full previous transaction (nonWitnessUtxo).
+    // PSBT inputs need the full previous transaction (nonWitnessUtxo).
     // Fetch it from a node RPC backend (WSS doesn't expose getrawtransaction).
     const raw = await this.getBackend().rpc<unknown>('getrawtransaction', [txid, false]);
     const hex = typeof raw === 'string' ? raw : (raw as { hex?: string } | null)?.hex;

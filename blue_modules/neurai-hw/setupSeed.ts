@@ -16,7 +16,8 @@ import { randomBytes } from '../../class/rng';
 
 export type SetupWordCount = 12 | 24;
 export type SetupNetwork = 'mainnet' | 'testnet';
-export type SetupKeyType = 'legacy' | 'pq';
+/** `ecdsa` (strict witness v3, `m/84'`) and `pq` are testnet-only; the firmware enforces it. */
+export type SetupKeyType = 'legacy' | 'ecdsa' | 'pq';
 
 /** 12 words = 128 bits = 16 bytes, 24 words = 256 bits = 32 bytes of entropy. */
 export async function generateSetupMnemonic(words: SetupWordCount): Promise<string> {
