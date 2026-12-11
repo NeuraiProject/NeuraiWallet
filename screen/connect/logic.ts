@@ -386,7 +386,8 @@ export interface SessionWallet {
 function ownerOfAddress(address: string): { kind: 'legacy' | 'ecdsa' | 'pq'; network: 'mainnet' | 'testnet' } | undefined {
   try {
     const decoded = decodeAddress(address);
-    // Post-quantum wallets: strict v2 (software) or generic AuthScript v1 (hardware).
+    // Post-quantum wallets: strict v2 (software testnet, hardware), or generic
+    // AuthScript v1 (software mainnet, hardware added with firmware up to 0.2.7).
     const kind = decoded.type === 'p2pkh' ? 'legacy' : decoded.type === 'ecdsa' ? 'ecdsa' : 'pq';
     return { kind, network: String(decoded.network).endsWith('-test') ? 'testnet' : 'mainnet' };
   } catch {

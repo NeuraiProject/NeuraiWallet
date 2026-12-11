@@ -1,15 +1,20 @@
 import { Transaction, Psbt } from 'bitcoinjs-lib';
 import { NeuraiESP32, INeuraiTransport, encodeDestinationScript } from '@neuraiproject/neurai-sign-esp32/react-native';
 import { NeuraiHardwareWallet } from '../../class/wallets/neurai-hardware-wallet';
-import { getPQAuthScriptAddress } from '@neuraiproject/neurai-key';
+import { getPQAddress, getPQAuthScriptAddress } from '@neuraiproject/neurai-key';
 import { deriveHdAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
 import { RpcBackend } from '../../blue_modules/neurai/RpcBackend';
 
-// The device signs generic AuthScript witness v1 (`tnc1p…`) inputs, not the
-// strict PQ v2 addresses software testnet wallets now use.
+// The generic AuthScript witness v1 (`tnc1p…`) address of a NeuraiHW PQ wallet
+// added with firmware up to 0.2.7; current firmware still signs its inputs.
 const deviceAuthScriptAddress = () =>
   getPQAuthScriptAddress('xna-authscript-test', 'result pact model attract result puzzle final boss private educate luggage era', 0, 0)
     .address;
+
+// The strict PQ witness v2 (`tpq1z…`) address of the same key: the NeuraiHW
+// PQ address since firmware 0.2.8.
+const deviceStrictPqAddress = () =>
+  getPQAddress('xna-pq-test', 'result pact model attract result puzzle final boss private educate luggage era', 0, 0).address;
 
 const xpub = 'xpub661MyMwAqRbcGmUDQVKxmhEESB5xTk8hbsdTSV3Pmhm3HE9Fj3s45R9Y8LwyaQWjXXPytZjuhTKSyCBPeNrB1VVWQq1HCvjbEZ27k44oNmg';
 const recipient = deriveHdAddress(xpub, 'xna-test', 0, 9).address;
@@ -49,7 +54,7 @@ function fixture(amount: bigint, keyType: 'legacy' | 'pq' = 'legacy', address?: 
 }
 
 // Exercise the real SDK's JSON boundary, without pretending to sign in firmware.
-function recordingDevice() {
+function recordingDevice(capabilities?: string[]) {
   const sendCommandHeartbeat = jest.fn(async (_command: Record<string, unknown>) => {
     throw new Error('transport capture complete');
   });
@@ -57,7 +62,10 @@ function recordingDevice() {
     connected: true,
     open: async () => {},
     close: async () => {},
-    sendCommand: async () => ({ status: 'ok', device: 'NeuraiHW' }) as Awaited<ReturnType<INeuraiTransport['sendCommand']>>,
+    sendCommand: async () =>
+      ({ status: 'ok', device: 'NeuraiHW', ...(capabilities ? { capabilities } : {}) }) as Awaited<
+        ReturnType<INeuraiTransport['sendCommand']>
+      >,
     sendCommandFinal: sendCommandHeartbeat,
     sendCommandHeartbeat,
   };
@@ -117,6 +125,40 @@ it('builds safe PQ signing metadata and conserves every satoshi', async () => {
   const tx = Transaction.fromHex(result.rawTxHex!);
   expect(tx.outs[0].value).toBe(100000001n);
   expect(tx.outs.reduce((sum, out) => sum + out.value, result.feeSats)).toBe(total);
+});
+
+it('sends the strict tpq1z… prevout script only to firmware that signs it', async () => {
+  const address = deviceStrictPqAddress();
+  expect(address.startsWith('tpq1z')).toBe(true);
+  const { wallet, utxo } = fixture(100000000n, 'pq', address);
+  expect(utxo.script.startsWith('5220')).toBe(true);
+  const result = await wallet.buildUnsignedSend(recipient, 10000000n, { feeRate: 1 });
+  expect(result.inputs![0].script_pub_key).toBe(utxo.script);
+
+  // Firmware up to 0.2.7 would sign it as v1: refused before sign_tx.
+  const old = recordingDevice();
+  await expect(wallet.signWithDevice(old.device, result)).rejects.toThrow(/update the NeuraiHW firmware/);
+  expect(old.sendCommandHeartbeat).not.toHaveBeenCalled();
+
+  const current = recordingDevice(['sign_tx_pq_strict']);
+  await expect(wallet.signWithDevice(current.device, result)).rejects.toThrow('transport capture complete');
+  const command = JSON.parse(JSON.stringify(current.sendCommandHeartbeat.mock.calls[0][0]));
+  expect(command.action).toBe('sign_tx');
+  expect(command.inputs).toEqual([{ index: 0, amount: 100000000, script_pub_key: utxo.script }]);
+});
+
+it('names the wallet address script when the backend returns a UTXO without one', async () => {
+  const address = deviceAuthScriptAddress();
+  const { wallet, rpc, utxo } = fixture(100000000n, 'pq', address);
+  rpc.mockImplementation(async method => {
+    if (method === 'getaddressutxos') return [{ ...utxo, script: '' }];
+    if (method === 'getaddressmempool') return [];
+    throw new Error('Unexpected RPC: ' + method);
+  });
+  const result = await wallet.buildUnsignedSend(recipient, 10000000n, { feeRate: 1 });
+  // The old tnc1p… address: v1, which the device would not assume on its own.
+  expect(result.inputs![0].script_pub_key).toBe(utxo.script);
+  expect(utxo.script.startsWith('5120')).toBe(true);
 });
 
 it('excludes pending spends and propagates mempool failures before building', async () => {

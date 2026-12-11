@@ -5,8 +5,13 @@ import { parseRawSats, parseMoneySats, satsToXna, xnaToSats, compareSats, amount
  * Watch-only wallet over a device that holds the keys; the app never has a
  * mnemonic or private key. Three modes, by the device's `key_type`:
  *
- *  - **pq** (ML-DSA-44 / AuthScript): a SINGLE reused address (`nc1p…`/`tnc1p…`).
- *    The device exposes one pubkey; signing uses `sign_tx` (raw transaction).
+ *  - **pq** (ML-DSA-44 / AuthScript): a SINGLE reused address, strict PQ
+ *    witness v2 (`tpq1z…`, testnet only). Firmware up to 0.2.7 used the
+ *    generic AuthScript v1 address of the same key (`tnc1p…`); a wallet added
+ *    with it keeps that address, and current firmware still signs its inputs.
+ *    The device exposes one pubkey; signing uses `sign_tx` (raw transaction)
+ *    and each input carries its prevout script, which tells the device the
+ *    sighash (strict v2 or v1).
  *
  *  - **legacy** (secp256k1 P2PKH) and **ecdsa** (secp256k1 strict witness v3,
  *    `tnq1r…`, testnet only): a full **HD account** imported from the device's
@@ -136,7 +141,7 @@ function keyTypeOfDevice(keyType: string | undefined): WalletKind {
 const FEE_INPUT_SCRIPT: Record<WalletKind, string> = {
   legacy: '76a914' + '00'.repeat(20) + '88ac',
   ecdsa: '5320' + '00'.repeat(32),
-  pq: '5120' + '00'.repeat(32),
+  pq: '5220' + '00'.repeat(32),
 };
 
 export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
@@ -518,8 +523,22 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     const { rawTx } = createPaymentTransaction({ inputs: selected.map(u => ({ txid: u.txid, vout: u.outputIndex })), payments });
     // SDK 0.6.1 preserves integer strings and encodes safe amounts as numbers
     // at the device boundary, without rounding large prevouts.
-    const inputs: IPQSignInput[] = selected.map((u, index) => ({ index, amount: u.satoshis.toString(), script_pub_key: u.script }));
+    const inputs: IPQSignInput[] = selected.map((u, index) => ({
+      index,
+      amount: u.satoshis.toString(),
+      script_pub_key: u.script || this._ownPqScript(),
+    }));
     return { keyType: 'pq', rawTxHex: rawTx, inputs, feeSats, amountSats: outputValue };
+  }
+
+  /**
+   * Prevout script of the wallet's single PQ address, for UTXOs the backend
+   * returns without one: the device picks the sighash (strict v2 or v1) from
+   * it, and without it signs for its current address, which differs from the
+   * address of a wallet added with firmware up to 0.2.7.
+   */
+  private _ownPqScript(): string {
+    return Buffer.from(encodeDestinationScript(this.address)).toString('hex');
   }
 
   private _estimatePqFee(inputs: number, outputs: string[], rate: number): bigint {
@@ -656,7 +675,7 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     const assetChangeRaw = selectedAsset.reduce((s, u) => s + u.satoshis, 0n) - amountRaw;
 
     // PQ-sized fee: the WSS UTXO scripts aren't populated, so feed synthetic
-    // AuthScript v1 scripts to the estimator. Local fee policy.
+    // PQ AuthScript scripts to the estimator. Local fee policy.
     const outAddrs = (xnaChange: boolean) => [
       { address: toAddress, assetName },
       ...(assetChangeRaw > 0 ? [{ address: this.address, assetName }] : []),
@@ -699,7 +718,8 @@ export class NeuraiHardwareWallet extends AbstractNeuraiWallet {
     const inputs: IPQSignInput[] = allInputs.map((u, index) => ({
       index,
       amount: u.assetName && u.assetName !== 'XNA' ? 0 : u.satoshis.toString(),
-      script_pub_key: u.script,
+      // The device only reads the family (OP_1 / OP_2) of the script.
+      script_pub_key: u.script || this._ownPqScript(),
     }));
 
     const display = buildAssetTransferDisplayMetadata({
