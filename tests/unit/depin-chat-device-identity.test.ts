@@ -13,13 +13,16 @@ import { useDepinChatDeviceIdentity } from '../../hooks/useDepinChatDeviceIdenti
 import type { DepinChatNetwork } from '../../blue_modules/neurai/depinChatIdentity';
 
 const mockRequests: Array<{ addressType?: string }> = [];
+/** A device still in a Legacy session answers every identity request for it (neurai-sign-esp32 0.12.0). */
+const mockLegacySession = { value: false };
 const mockDevice = {
   ping: async () => ({ status: 'success', capabilities: ['depin_identity'] }),
   getDepinSupport: async () => ({ status: 'success' }),
   getDepinIdentity: async (options: { addressType?: string }) => {
     mockRequests.push(options);
-    if (options.addressType === 'strict_pq') {
+    if (options.addressType === 'strict_pq' && !mockLegacySession.value) {
       return {
+        address_type: 'strict_pq',
         address: 'tpq1z' + 'q'.repeat(58),
         pubkey: 'ab'.repeat(1312),
         path: "m_pq/100'/1'/100'/0'/0'",
@@ -28,6 +31,7 @@ const mockDevice = {
       };
     }
     return {
+      address_type: 'legacy',
       address: 'tLegacyDepinIdentity000000000000000',
       pubkey: '02' + '11'.repeat(32),
       path: "m/44'/1'/100'/0/0",
@@ -62,6 +66,7 @@ async function mount(walletID: string, network: DepinChatNetwork) {
 
 beforeEach(() => {
   mockRequests.length = 0;
+  mockLegacySession.value = false;
   mockGenesis.value = CHAIN_PARAMS['xna-test'].expectedGenesisHash ?? undefined;
 });
 
@@ -90,4 +95,15 @@ test('a PQ wallet opened after a Legacy one reveals its own strict PQ identity',
   await again.show('other-pq-wallet', 'xna-pq-test');
   expect(again.handle.current.identity).toBeNull();
   await act(async () => again.handle.renderer.unmount());
+});
+
+test('a PQ wallet refuses the Legacy identity of a session still open on the device', async () => {
+  mockLegacySession.value = true;
+  const { handle } = await mount('pq-wallet-2', 'xna-pq-test');
+  await act(async () => handle.current.reveal());
+  expect(mockRequests.map(r => r.addressType)).toEqual(['strict_pq']);
+  expect(handle.current.identity).toBeNull();
+  expect(handle.current.phase).toBe('error');
+  expect(handle.current.error).toBe('The device answered with its legacy DePIN identity instead of strict_pq');
+  await act(async () => handle.renderer.unmount());
 });

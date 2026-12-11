@@ -114,6 +114,11 @@ export function useDepinChatDeviceIdentity(params: {
       // The identity of the wallet's family (strict PQ for a PQ wallet). The device prompts "REVEAL IDENTITY?".
       const addressType = deviceAddressType(depinChatFamilyOf(network));
       const res = await withDevice(() => device.getDepinIdentity({ addressType }));
+      // Inside a session the device answers for the session's family, whatever is asked:
+      // never take another family's identity (a Legacy m/44' one for a PQ wallet).
+      if (res.address_type && res.address_type !== addressType) {
+        throw new Error(`The device answered with its ${res.address_type} DePIN identity instead of ${addressType}`);
+      }
       // The device signs for its own chain: refuse a mainnet device on a testnet wallet and vice versa.
       const chain = CHAIN_PARAMS[network];
       const deviceNetwork = res.network === 'xna' ? 'mainnet' : res.network === 'xna-test' ? 'testnet' : null;

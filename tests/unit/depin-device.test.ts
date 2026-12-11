@@ -1,9 +1,10 @@
-import { DepinDeviceError } from '@neuraiproject/neurai-sign-esp32/react-native';
+import { DepinDeviceError, type NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native';
 
 import { fakePool, openStored, sdk } from './helpers/depin-rpc5';
 import { deviceDouble } from './helpers/depin-device-double';
 import {
   DepinDeviceSessionError,
+  deviceReceiveKey,
   deviceRpcTransport,
   endDeviceSession,
   forgetDeviceSession,
@@ -230,4 +231,18 @@ test('a node error reaches the caller as a pool error, and the session survives 
 
 test('the SDK is the RPC 6 one the device client requires', () => {
   expect(sdk.DEPIN_RPC_PROTOCOL).toBe(6);
+});
+
+test("a reception key of another family is refused, not kept as this family's", async () => {
+  // A device still in another family's session answers for that family (neurai-sign-esp32 0.12.0).
+  const replies = [
+    { address_type: 'legacy', address: 'tLegacy', kem_pubkey: 'aa', kem_key_id: 'bb' },
+    { address_type: 'strict_pq', address: 'tpq1z', kem_pubkey: 'cc', kem_key_id: 'dd' },
+  ];
+  const getDepinKemKey = jest.fn(async () => replies.shift());
+  const device = { getDepinKemKey } as unknown as NeuraiESP32;
+  await expect(deviceReceiveKey(device, 'pq')).rejects.toThrow('The device answered with its legacy reception key instead of strict_pq');
+  await expect(deviceReceiveKey(device, 'pq')).resolves.toEqual({ address: 'tpq1z', publicKey: 'cc', keyId: 'dd' });
+  expect(getDepinKemKey).toHaveBeenCalledTimes(2);
+  expect(getDepinKemKey).toHaveBeenLastCalledWith({ addressType: 'strict_pq' });
 });

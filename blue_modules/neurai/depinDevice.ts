@@ -374,11 +374,14 @@ export function deviceReceiveKey(device: NeuraiESP32, family: DepinChatFamily): 
   if (!byFamily) receiveKeys.set(device, (byFamily = new Map()));
   const cached = byFamily.get(family);
   if (cached) return cached;
-  const read = withDevice(() => device.getDepinKemKey({ addressType: deviceAddressType(family) })).then(key => ({
-    address: key.address,
-    publicKey: key.kem_pubkey,
-    keyId: key.kem_key_id,
-  }));
+  const addressType = deviceAddressType(family);
+  const read = withDevice(() => device.getDepinKemKey({ addressType })).then(key => {
+    // Inside a session the device answers for the session's family: never take another family's key.
+    if (key.address_type !== addressType) {
+      throw new Error(`The device answered with its ${key.address_type} reception key instead of ${addressType}`);
+    }
+    return { address: key.address, publicKey: key.kem_pubkey, keyId: key.kem_key_id };
+  });
   byFamily.set(family, read);
   // A failure (declined, unplugged) is not remembered: the next call asks again.
   read.catch(() => byFamily!.delete(family));
