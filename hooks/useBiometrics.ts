@@ -8,6 +8,7 @@ import presentAlert from '../components/Alert';
 import { useStorage } from './context/useStorage';
 import { BlueApp } from '../class/blue-app';
 import { isMissingKeyError } from '../class/storage-errors';
+import { wipeChatHistory } from '../blue_modules/neurai/depinChatHistory';
 import { appAlert } from '../components/AppDialog';
 
 const STORAGEKEY = 'Biometrics';
@@ -29,6 +30,8 @@ const clearKeychain = async (): Promise<boolean> => {
     // open the app over the old store then (H04).
     const { cleanupPending } = await BlueApp.getInstance().resetStorage();
     if (cleanupPending) presentAlert({ message: loc.settings.storage_reset_cleanup_pending });
+    // The store secret went with the wallets; the chat files it opened go too.
+    wipeChatHistory().catch(error => console.warn('removing the DePIN chat history failed:', error?.message));
   } catch (error: any) {
     console.warn('resetting the wallet storage failed:', error?.message);
     presentAlert({ message: loc.settings.storage_reset_failed });

@@ -26,6 +26,7 @@ async function setup(options: Parameters<typeof fakePool>[0] = { maxRecipients: 
     serviceUrl: node.url,
     token: 'TEST/NEWS',
     pool,
+    family: 'legacy',
     onApproval: pending => approvals.push(pending),
   };
   return { node, pool, hw, channel, approvals };
@@ -55,11 +56,17 @@ test('a group message is signed on the device, readable by every holder, and rea
     token: '&TEST/NEWS',
     pool_root: '&TEST',
     pool_pubkey: node.pool.publicKey,
+    address_type: 'legacy',
   });
 
   const page = await receiveDevicePage({ ...channel, cursor: null });
   expect(page.messages).toEqual([
-    expect.objectContaining({ hash: sent.messageHash, sender: node.legacy.address, messageType: 'group', plaintext: 'hola desde la placa' }),
+    expect.objectContaining({
+      hash: sent.messageHash,
+      sender: node.legacy.address,
+      messageType: 'group',
+      plaintext: 'hola desde la placa',
+    }),
   ]);
   expect(page.hasMore).toBe(false);
   expect(Number(page.cursor.after_seq)).toBe(1);
@@ -142,17 +149,44 @@ test('a group send is refused when the pool does not confirm complete recipient 
   expect(actions(hw)).not.toContain('depin_session_begin');
 });
 
+test('the session opens the identity of the wallet family, and another family opens its own', async () => {
+  const { hw, channel } = await setup();
+  await receiveDevicePage({ ...channel, family: 'ecdsa', cursor: null });
+  const begins = () => hw.commands.filter(c => c.action === 'depin_session_begin');
+  expect(begins()).toHaveLength(1);
+  expect(begins()[0]).toMatchObject({ address_type: 'strict_ecdsa' });
+
+  // Same channel, another family: never the session of the other key.
+  await receiveDevicePage({ ...channel, family: 'legacy', cursor: null });
+  expect(begins().map(c => c.address_type)).toEqual(['strict_ecdsa', 'legacy']);
+
+  // The classic mode has no strict PQ: refused before the device is asked.
+  const before = hw.commands.length;
+  await expect(receiveDevicePage({ ...channel, family: 'pq', cursor: null })).rejects.toThrow(/no classic DePIN session/);
+  expect(hw.commands.slice(before).map(c => c.action)).not.toContain('depin_session_begin');
+});
+
 test('a declined session and old firmware stop automatic retries', async () => {
   const declined = await fakePool({ maxRecipients: 20, complete: true, sequenceBase: 0n });
   const pool = await declined.verified();
   const refuse = await deviceDouble({ privateKey: '77'.repeat(32), declineSession: true });
-  const channel = { device: refuse.device, call: declined.call, serviceUrl: declined.url, token: 'TEST', pool };
+  const channel: DeviceChannel = {
+    device: refuse.device,
+    call: declined.call,
+    serviceUrl: declined.url,
+    token: 'TEST',
+    pool,
+    family: 'legacy',
+  };
   const error = await receiveDevicePage({ ...channel, cursor: null }).catch(e => e);
   expect(error).toBeInstanceOf(DepinDeviceSessionError);
   expect(isDeviceStopError(error)).toBe(true);
 
   forgetDeviceSession();
-  const old = await deviceDouble({ privateKey: '77'.repeat(32), ping: { status: 'success', capabilities: ['depin_identity'], protocol_version: 2 } });
+  const old = await deviceDouble({
+    privateKey: '77'.repeat(32),
+    ping: { status: 'success', capabilities: ['depin_identity'], protocol_version: 2 },
+  });
   const unsupported = await receiveDevicePage({ ...channel, device: old.device, cursor: null }).catch(e => e);
   expect(unsupported).toBeInstanceOf(DepinDeviceError);
   expect(unsupported.code).toBe('UNSUPPORTED_FIRMWARE');

@@ -21,6 +21,12 @@ import { useExtendedNavigation } from '../../hooks/useExtendedNavigation';
 import loc from '../../loc';
 import { MODAL_TYPES } from '../PromptPasswordConfirmationSheet.types';
 import { appAlert } from '../../components/AppDialog';
+import {
+  chatHistoryAvailable,
+  disableChatHistory,
+  enableChatHistory,
+  isChatHistoryEnabled,
+} from '../../blue_modules/neurai/depinChatHistory';
 
 enum ActionType {
   SetLoading = 'SET_LOADING',
@@ -75,6 +81,8 @@ const EncryptStorage = () => {
   const [state, dispatch] = useReducer(reducer, initialState);
   // The summary waits for the first read, so it never shows a count that then jumps.
   const [ready, setReady] = useState(false);
+  // Per wallet store bucket, so it is read again whenever the screen shows.
+  const [chatHistory, setChatHistory] = useState(false);
   const navigation = useExtendedNavigation();
   const p = useSettingsPalette();
   const insets = useSafeAreaInsets();
@@ -85,6 +93,7 @@ const EncryptStorage = () => {
     dispatch({ type: ActionType.SetStorageEncryptedSwitch, payload: isStorageEncryptedSwitchEnabled });
     dispatch({ type: ActionType.SetDeviceBiometricCapable, payload: isDeviceBiometricCapableSync });
     dispatch({ type: ActionType.SetLoading, payload: false });
+    setChatHistory(isChatHistoryEnabled());
     setReady(true);
   }, [isStorageEncrypted, isDeviceBiometricCapable]);
 
@@ -148,6 +157,21 @@ const EncryptStorage = () => {
       setBiometricUseEnabled(value);
       dispatch({ type: ActionType.SetCurrentLoadingSwitch, payload: null });
     } else {
+      dispatch({ type: ActionType.SetCurrentLoadingSwitch, payload: null });
+    }
+  };
+
+  const onChatHistorySwitch = async (value: boolean) => {
+    dispatch({ type: ActionType.SetCurrentLoadingSwitch, payload: 'chat_history' });
+    dispatch({ type: ActionType.SetLoading, payload: true });
+    try {
+      await (value ? enableChatHistory() : disableChatHistory());
+    } catch (error: any) {
+      console.warn('changing the DePIN chat history failed:', error?.message);
+      appAlert(loc.settings.depin_history_failed);
+    } finally {
+      setChatHistory(isChatHistoryEnabled());
+      dispatch({ type: ActionType.SetLoading, payload: false });
       dispatch({ type: ActionType.SetCurrentLoadingSwitch, payload: null });
     }
   };
@@ -249,6 +273,25 @@ const EncryptStorage = () => {
             />
           </SettingsCard>
         </View>
+
+        {chatHistoryAvailable() && (
+          <View>
+            <SettingsSectionLabel>{loc.settings.depin_history_section}</SettingsSectionLabel>
+            <SettingsCard>
+              <SettingsSwitchRow
+                icon="history"
+                title={loc.settings.depin_history}
+                subtitle={loc.settings.depin_history_expl}
+                value={chatHistory}
+                onValueChange={onChatHistorySwitch}
+                disabled={state.currentLoadingSwitch !== null}
+                loading={state.currentLoadingSwitch === 'chat_history' && state.isLoading}
+                testID="DepinChatHistory"
+                switchTestID="DepinChatHistorySwitch"
+              />
+            </SettingsCard>
+          </View>
+        )}
       </ScrollView>
     </View>
   );

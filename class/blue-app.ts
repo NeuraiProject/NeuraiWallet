@@ -317,6 +317,36 @@ export class BlueApp {
     return this.sessionLoaded;
   }
 
+  /**
+   * A top-level field of the open bucket kept for another module, such as the
+   * DePIN chat history secret. It is encrypted with the bucket, and each
+   * plausible-deniability bucket has its own.
+   */
+  getBucketExtra(name: string): unknown {
+    return Object.prototype.hasOwnProperty.call(this.bucketExtras, name) ? this.bucketExtras[name] : undefined;
+  }
+
+  /**
+   * Sets such a field, or removes it with `undefined`. Written by the next
+   * `saveToDisk`, which the caller runs; `undo` puts the previous value back
+   * when that save fails, as `deleteWallet` does (H03). The store's own fields
+   * cannot be set here.
+   */
+  setBucketExtra(name: string, value: unknown): { undo: () => void } {
+    if (['wallets', 'tx_metadata', 'counterparty_metadata', RESET_FIELD].includes(name)) {
+      throw new Error(`${name} is not a free bucket field`);
+    }
+    this.assertSessionLoaded();
+    const previous = this.bucketExtras;
+    const { [name]: _old, ...rest } = previous; // eslint-disable-line @typescript-eslint/no-unused-vars
+    this.bucketExtras = value === undefined ? rest : { ...rest, [name]: value };
+    return {
+      undo: () => {
+        this.bucketExtras = previous;
+      },
+    };
+  }
+
   /** Stored records kept unopened, for diagnostics and the unlock notice. */
   getPreservedRecords(): readonly PreservedRecord[] {
     return this.preservedRecords;

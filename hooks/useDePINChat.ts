@@ -15,8 +15,11 @@
  *     identity (account 100), not the wallet's address window.
  *   - Private-message recipient mapping is persisted in AsyncStorage instead of
  *     localStorage (hydrated into an in-memory map for synchronous lookups).
+ *   - When the owner turns it on (Settings › Security), each channel is also
+ *     kept on disk, encrypted, between app starts (`depinChatHistory`).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { NeuraiESP32 } from '@neuraiproject/neurai-sign-esp32/react-native';
 
@@ -51,6 +54,7 @@ import {
   type DevicePqChannel,
 } from '../blue_modules/neurai/depinDevice';
 import type { VerifiedPoolPQ } from '../blue_modules/neurai/depinPoolView';
+import { isChatHistoryEnabled, loadChannelHistory, saveChannelHistory, type StoredChannel } from '../blue_modules/neurai/depinChatHistory';
 
 const DEPIN_POLL_INTERVAL_MS = 5_000;
 /** A device poll spans many serial round trips and counts against the session's per-minute budget. */
@@ -74,12 +78,17 @@ export const PRIVATE_TAG = /^@(N[a-zA-Z0-9]{33,34}|t[a-zA-Z0-9]{33,34}|(?:nq|tnq
 const MAX_PAGES_PER_POLL = 2;
 /** Consecutive poll failures before polling stops, so a failing device isn't hammered every 5s. */
 const MAX_CONSECUTIVE_FAILURES = 4;
+/** Arrivals are written to the on-disk history at most this often. */
+const HISTORY_SAVE_DELAY_MS = 1_500;
+/** A history read that takes longer is given up: the channel reads the pool instead of waiting. */
+const HISTORY_LOAD_TIMEOUT_MS = 5_000;
 
 /**
  * Decrypted conversations kept per `address|token` for the lifetime of the app
  * process, so leaving a channel and coming back does not re-decrypt everything
- * (each message is a device round-trip on a hardware wallet). Deliberately
- * in-memory: plaintext chat is never written to disk.
+ * (each message is a device round-trip on a hardware wallet). In memory only:
+ * plaintext is never written to disk. The optional on-disk history
+ * (`depinChatHistory`) is encrypted and off by default.
  */
 interface CachedChannel {
   groupMessages: DePINMessage[];
@@ -90,6 +99,8 @@ interface CachedChannel {
   cursor: DepinSequenceCursor | null;
 }
 const channelCache = new Map<string, CachedChannel>();
+/** Test hook: forget the in-memory conversations, as an app restart does. */
+export const __forgetChannelMemoryForTests = () => channelCache.clear();
 
 /** Nonces are single-use across automatic and manual reads. */
 const pollLock = { current: false };
@@ -176,6 +187,8 @@ export function useDePINChat(params: {
   onDeviceLost?: () => void;
   /** Chat is mounted but not on screen: skip automatic polling until it is shown again. */
   paused?: boolean;
+  /** The server's `messageexpiryhours`: the on-disk history keeps nothing longer. */
+  messageExpiryHours?: number;
 }) {
   const {
     rpc,
@@ -189,7 +202,10 @@ export function useDePINChat(params: {
     device = null,
     onDeviceLost,
     paused = false,
+    messageExpiryHours,
   } = params;
+  const messageExpiryHoursRef = useRef(messageExpiryHours);
+  messageExpiryHoursRef.current = messageExpiryHours;
   const onDeviceLostRef = useRef(onDeviceLost);
   onDeviceLostRef.current = onDeviceLost;
   // The visible conversation is read by definition; keep it in a ref so message
@@ -264,6 +280,17 @@ export function useDePINChat(params: {
 
   const lastTimestampRef = useRef<number>(0);
   const cursorRef = useRef<DepinSequenceCursor | null>(null);
+  /**
+   * The cursor as of the messages in state, set in the same update as them.
+   * The on-disk history saves this one, never `cursorRef`, which can already
+   * be past messages not rendered yet: restoring that would skip them.
+   */
+  const [committedCursor, setCommittedCursor] = useState<DepinSequenceCursor | null>(null);
+  /** Channel the message state belongs to, set together with it. */
+  const [stateChannel, setStateChannel] = useState<string | null>(null);
+  /** False while the channel's on-disk history is read; polls wait for it. */
+  const [historyReady, setHistoryReady] = useState(true);
+  const historyLoadingRef = useRef(false);
   const channelEpochRef = useRef(0);
   const membershipRef = useRef<string | null>(null);
   const consecutiveFailuresRef = useRef<number>(0);
@@ -319,14 +346,19 @@ export function useDePINChat(params: {
       effectiveAddress && selectedAsset ? `${network}|${getDepinRpcConfig(network).url}|${effectiveAddress}|${selectedAsset}` : null;
     const cached = key ? channelCache.get(key) : undefined;
 
-    channelEpochRef.current++;
+    const epoch = ++channelEpochRef.current;
     membershipRef.current = null;
     consecutiveFailuresRef.current = 0;
     // A challenge is bound to token + address, so it cannot cross a channel.
     challengeRef.current = null;
     setError(null);
     setLastPoll(null);
+    setStateChannel(key);
 
+    // Memory first (it is newer), then the encrypted on-disk history.
+    const fromDisk = !cached && key !== null && isChatHistoryEnabled();
+    historyLoadingRef.current = fromDisk;
+    setHistoryReady(!fromDisk);
     if (cached) {
       lastTimestampRef.current = cached.lastTimestamp;
       cursorRef.current = cached.cursor ?? null;
@@ -334,6 +366,7 @@ export function useDePINChat(params: {
       setGroupMessages(cached.groupMessages);
       setGroupUnread(cached.groupUnread);
       setPrivateConversations(new Map(cached.privateConversations));
+      setCommittedCursor(cached.cursor ?? null);
     } else {
       lastTimestampRef.current = 0;
       cursorRef.current = null;
@@ -341,6 +374,44 @@ export function useDePINChat(params: {
       setGroupMessages([]);
       setGroupUnread(0);
       setPrivateConversations(new Map());
+      setCommittedCursor(null);
+    }
+
+    if (fromDisk && key) {
+      let settled = false;
+      const finish = () => {
+        if (settled || epoch !== channelEpochRef.current) return;
+        settled = true;
+        historyLoadingRef.current = false;
+        setHistoryReady(true);
+      };
+      const giveUp = setTimeout(finish, HISTORY_LOAD_TIMEOUT_MS);
+      loadChannelHistory(key, messageExpiryHoursRef.current)
+        .then(stored => {
+          if (settled || !stored || epoch !== channelEpochRef.current) return;
+          const restoredConversations = new Map(stored.privateConversations);
+          const restoredHashes = [
+            ...stored.groupMessages,
+            ...stored.privateConversations.flatMap(([, conversation]) => conversation.messages),
+          ].flatMap(message => (message.messageHash ? [message.messageHash] : []));
+          lastTimestampRef.current = stored.lastTimestamp;
+          cursorRef.current = stored.cursor;
+          seenMessageKeysRef.current = new Set(restoredHashes);
+          setGroupMessages(stored.groupMessages);
+          setGroupUnread(stored.groupUnread);
+          // Keep a conversation opened while the history was read.
+          setPrivateConversations(prev => {
+            const merged = new Map(restoredConversations);
+            for (const [address, conversation] of prev) if (!merged.has(address)) merged.set(address, conversation);
+            return merged;
+          });
+          setCommittedCursor(stored.cursor);
+        })
+        .catch(e => console.debug('useDePINChat: reading the chat history failed', e?.message ?? e))
+        .finally(() => {
+          clearTimeout(giveUp);
+          finish();
+        });
     }
 
     return () => {
@@ -359,17 +430,18 @@ export function useDePINChat(params: {
   /** The channel as the device path needs it: the session is bound to token, pool and endpoint. */
   const deviceChannel = useCallback(
     (pool: DeviceChannel['pool'], token: string): DeviceChannel | null =>
-      device && rpc
+      device && rpc && identity
         ? {
             device,
             call: rpc as unknown as RawRpcCall,
             serviceUrl: getDepinRpcConfig(network).url,
             token: normalizeDepinToken(token),
             pool,
+            family: identity.family,
             onApproval: setDeviceApprovalPending,
           }
         : null,
-    [device, rpc, network],
+    [device, rpc, network, identity],
   );
 
   /** A PQ-pool channel as the device path needs it: the session pins the channel, pool root, pool address and family. */
@@ -439,8 +511,16 @@ export function useDePINChat(params: {
     }
   }, []);
 
+  /** Moves the read position; the copy in state goes with the messages just published. */
+  const advanceCursor = useCallback((cursor: DepinSequenceCursor) => {
+    cursorRef.current = cursor;
+    setCommittedCursor(prev => (prev && prev.stream_id === cursor.stream_id && prev.after_seq === cursor.after_seq ? prev : cursor));
+  }, []);
+
   const pollOnce = useCallback(async () => {
     if (!selectedAsset || !effectiveAddress || !canCrypt || !rpc) return;
+    // Reading from the start while the saved position loads would fetch everything again.
+    if (historyLoadingRef.current) return;
     const channelEpoch = channelEpochRef.current;
 
     // Bootstrap fixes the current pool instance/revision before private reads.
@@ -511,7 +591,7 @@ export function useDePINChat(params: {
         const result = await receiveDevicePage({ ...channel, cursor: previousCursor });
         if (channelEpoch !== channelEpochRef.current) return;
         ingestVerified(result.messages);
-        cursorRef.current = result.cursor;
+        advanceCursor(result.cursor);
         caughtUp = !result.hasMore;
         if (pollAbortRef.current || caughtUp) break;
         if (previousCursor && result.cursor.stream_id === previousCursor.stream_id && result.cursor.after_seq === previousCursor.after_seq)
@@ -556,7 +636,7 @@ export function useDePINChat(params: {
         pool = result.pool;
         challengeRef.current = result.next;
         ingestVerified(readableMessages(result.messages));
-        cursorRef.current = result.cursor;
+        advanceCursor(result.cursor);
         if (result.membershipChanged) {
           onMembershipChangedRef.current?.();
           membershipRef.current = [pool.context.instance_id, pool.context.membership_revision].join('|');
@@ -582,6 +662,7 @@ export function useDePINChat(params: {
     identity,
     getContactAddress,
     ingestItems,
+    advanceCursor,
     deviceBacked,
     deviceChannel,
     devicePqChannel,
@@ -591,7 +672,7 @@ export function useDePINChat(params: {
 
   // Automatic polling every 5s while connected.
   useEffect(() => {
-    if (paused || !selectedAsset || !effectiveAddress || !isPolling || !rpc) return;
+    if (paused || !selectedAsset || !effectiveAddress || !isPolling || !rpc || !historyReady) return;
     let active = true;
     pollAbortRef.current = false;
 
@@ -645,7 +726,52 @@ export function useDePINChat(params: {
       pollAbortRef.current = true; // stop an in-flight page from publishing
       clearInterval(interval);
     };
-  }, [paused, rpc, selectedAsset, effectiveAddress, isPolling, pollOnce, deviceBacked, handleDeviceError]);
+  }, [paused, rpc, selectedAsset, effectiveAddress, isPolling, pollOnce, deviceBacked, handleDeviceError, historyReady]);
+
+  // The encrypted on-disk history, when it is on: what is in state, a moment
+  // after it settles. Everything saved comes from one render, so the cursor
+  // never runs ahead of the messages saved with it.
+  const pendingSaveRef = useRef<{ channel: string; data: StoredChannel } | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushHistory = useCallback(() => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (!pending) return;
+    saveChannelHistory(pending.channel, walletID, pending.data, messageExpiryHoursRef.current).catch(e =>
+      console.debug('useDePINChat: saving the chat history failed', e?.message ?? e),
+    );
+  }, [walletID]);
+
+  useEffect(() => {
+    if (!historyReady || !stateChannel || !isChatHistoryEnabled()) return;
+    // Another channel's changes are written now rather than dropped.
+    if (pendingSaveRef.current && pendingSaveRef.current.channel !== stateChannel) flushHistory();
+    pendingSaveRef.current = {
+      channel: stateChannel,
+      data: {
+        groupMessages,
+        groupUnread,
+        privateConversations: Array.from(privateConversations.entries()),
+        lastTimestamp: lastTimestampRef.current,
+        cursor: committedCursor,
+      },
+    };
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(flushHistory, HISTORY_SAVE_DELAY_MS);
+  }, [historyReady, stateChannel, groupMessages, groupUnread, privateConversations, committedCursor, flushHistory]);
+
+  // Leaving the chat or the app writes what is still waiting.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') flushHistory();
+    });
+    return () => {
+      subscription.remove();
+      flushHistory();
+    };
+  }, [flushHistory]);
 
   const refreshMessages = useCallback(async () => {
     if (pollLock.current) return;

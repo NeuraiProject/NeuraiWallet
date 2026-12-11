@@ -62,6 +62,11 @@ export interface DeviceChannel {
    * PQ pool before opening a channel.
    */
   pool: VerifiedPoolClassic;
+  /**
+   * Family of the chat identity: the device signs and opens with that key
+   * (Legacy m/44' or strict ECDSA m/84'; the classic mode has no strict PQ).
+   */
+  family: DepinChatFamily;
   /** Called with true while the device waits for the owner to approve the session. */
   onApproval?: (pending: boolean) => void;
 }
@@ -147,7 +152,13 @@ interface PqSession {
 let session: ClassicSession | PqSession | null = null;
 
 const sessionKey = (c: DeviceChannel): string =>
-  [c.serviceUrl, normalizeDepinToken(c.token), normalizeDepinToken(c.pool.info.token), c.pool.pin.poolPublicKey.toLowerCase()].join('|');
+  [
+    c.serviceUrl,
+    normalizeDepinToken(c.token),
+    normalizeDepinToken(c.pool.info.token),
+    c.pool.pin.poolPublicKey.toLowerCase(),
+    c.family,
+  ].join('|');
 
 /** Opens, or reuses, the device session for this channel. Opening one asks the owner to approve on the device. */
 function deviceClient(c: DeviceChannel): Promise<DepinDeviceClient> {
@@ -166,6 +177,9 @@ function deviceClient(c: DeviceChannel): Promise<DepinDeviceClient> {
       if (previous.kind === 'classic') await previous.client.then(p => p.end()).catch(() => undefined);
       else await c.device.depinSessionEnd().catch(() => undefined);
     }
+    // The classic mode signs with secp256k1 only: Legacy (m/44') or strict ECDSA (m/84').
+    if (c.family === 'pq') throw new DepinDeviceError('INVALID_ARGUMENT', 'A strict PQ identity has no classic DePIN session');
+    const addressType = c.family === 'ecdsa' ? 'strict_ecdsa' : 'legacy';
     c.onApproval?.(true);
     try {
       return await createDepinDeviceClient({
@@ -175,6 +189,8 @@ function deviceClient(c: DeviceChannel): Promise<DepinDeviceClient> {
         token: normalizeDepinToken(c.token),
         poolRoot: normalizeDepinToken(c.pool.info.token),
         poolPubKey: c.pool.pin.poolPublicKey.toLowerCase(),
+        // Without it the device opens the Legacy identity whatever the wallet's family.
+        addressType,
         clockOffsetMs: c.pool.context.clockOffsetMs,
       });
     } catch (error) {

@@ -22,8 +22,24 @@ export type DepinDeviceIdentityPhase = 'idle' | 'connecting' | 'revealing' | 're
  * costing a USB permission prompt and a physical "REVEAL IDENTITY?" approval
  * for something the owner already authorized. Cleared by `reset()` and whenever
  * the device stops answering.
+ *
+ * It belongs to the wallet that revealed it: another NeuraiHW wallet (another
+ * family, network or device) reveals its own, or a PQ wallet would chat with
+ * the Legacy identity (m/44') revealed for a Legacy wallet before it.
  */
-const liveDevice: { current: { device: NeuraiESP32; identity: DepinChatIdentity } | null } = { current: null };
+interface LiveDevice {
+  device: NeuraiESP32;
+  identity: DepinChatIdentity;
+  walletID: string;
+  network: DepinChatNetwork;
+}
+const liveDevice: { current: LiveDevice | null } = { current: null };
+
+/** The cached identity, if it was revealed for this wallet on this network. */
+const liveFor = (walletID: string, network: DepinChatNetwork): LiveDevice | null => {
+  const live = liveDevice.current;
+  return live && live.walletID === walletID && live.network === network ? live : null;
+};
 
 export interface UseDepinChatDeviceIdentityResult {
   /** The device-backed identity once revealed, else null. */
@@ -49,14 +65,19 @@ export interface UseDepinChatDeviceIdentityResult {
  * entered on-device). The connection is held open: the
  * chat signs requests and opens messages on this same device.
  */
-export function useDepinChatDeviceIdentity(params: { enabled: boolean; network: DepinChatNetwork }): UseDepinChatDeviceIdentityResult {
-  const { enabled, network } = params;
+export function useDepinChatDeviceIdentity(params: {
+  enabled: boolean;
+  network: DepinChatNetwork;
+  /** Wallet the identity is revealed for: a cached one serves only that wallet. */
+  walletID: string;
+}): UseDepinChatDeviceIdentityResult {
+  const { enabled, network, walletID } = params;
   // The chat screen mounts/unmounts with navigation; keep the link across that.
   const hw = useNeuraiHwDevice({ keepAliveOnUnmount: true });
-  const [identity, setIdentity] = useState<DepinChatIdentity | null>(() => liveDevice.current?.identity ?? null);
-  const [phase, setPhase] = useState<DepinDeviceIdentityPhase>(() => (liveDevice.current ? 'ready' : 'idle'));
+  const [identity, setIdentity] = useState<DepinChatIdentity | null>(() => liveFor(walletID, network)?.identity ?? null);
+  const [phase, setPhase] = useState<DepinDeviceIdentityPhase>(() => (liveFor(walletID, network) ? 'ready' : 'idle'));
   const [error, setError] = useState<string | null>(null);
-  const deviceRef = useRef<NeuraiESP32 | null>(liveDevice.current?.device ?? null);
+  const deviceRef = useRef<NeuraiESP32 | null>(liveFor(walletID, network)?.device ?? null);
 
   const reset = useCallback(async () => {
     forgetDeviceSession(deviceRef.current);
@@ -108,7 +129,7 @@ export function useDepinChatDeviceIdentity(params: { enabled: boolean; network: 
         publicKey: res.pubkey,
         path: res.path,
       });
-      liveDevice.current = { device, identity: built };
+      liveDevice.current = { device, identity: built, walletID, network };
       setIdentity(built);
       setPhase('ready');
     } catch (e: any) {
@@ -120,7 +141,7 @@ export function useDepinChatDeviceIdentity(params: { enabled: boolean; network: 
       setError(String(e?.message ?? e ?? 'Failed to read the device DePIN identity'));
       setPhase('error');
     }
-  }, [enabled, hw, network]);
+  }, [enabled, hw, network, walletID]);
 
   // Viewing another wallet only means this screen has nothing to show — it does
   // not mean the owner is done with the device. Drop the local state but keep
@@ -134,21 +155,27 @@ export function useDepinChatDeviceIdentity(params: { enabled: boolean; network: 
       setError(null);
       return;
     }
-    // Enabled again with a link we still own: restore rather than re-ask.
-    if (liveDevice.current) {
-      deviceRef.current = liveDevice.current.device;
-      setIdentity(liveDevice.current.identity);
+    // Enabled again with a link we still own: restore rather than re-ask,
+    // but only this wallet's identity. Another wallet's waits for its own reveal.
+    const live = liveFor(walletID, network);
+    if (live) {
+      deviceRef.current = live.device;
+      setIdentity(live.identity);
       setPhase('ready');
+    } else {
+      setIdentity(current => (current && liveDevice.current?.identity === current ? null : current));
+      setPhase(current => (current === 'ready' ? 'idle' : current));
     }
-  }, [enabled]);
+  }, [enabled, walletID, network]);
 
   // A restored connection may be stale (device unplugged while we were away).
   // Confirm it answers before presenting the chat as ready; otherwise fall back
   // to the connect button instead of failing on the first chat command.
   useEffect(() => {
-    if (!enabled || !liveDevice.current || phase !== 'ready') return;
+    const live = liveFor(walletID, network);
+    if (!enabled || !live || phase !== 'ready') return;
     let cancelled = false;
-    const restored = liveDevice.current.device;
+    const restored = live.device;
     (async () => {
       try {
         await withDevice(() => restored.ping());

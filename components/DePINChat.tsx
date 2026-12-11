@@ -80,7 +80,7 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
     const secret = neurai?.secret ?? '';
     const passphrase = neurai?.passphrase ?? '';
     const mnemonicIdentity = useDepinChatIdentity({ chainType, passphrase, secret, supported: supported && !isHardware });
-    const deviceId = useDepinChatDeviceIdentity({ enabled: supported && isHardware, network: chainType as DepinChatNetwork });
+    const deviceId = useDepinChatDeviceIdentity({ enabled: supported && isHardware, network: chainType as DepinChatNetwork, walletID });
     const identity = isHardware ? deviceId.identity : mnemonicIdentity;
 
     const isKnownRegistered = useCallback((mode: 'classic' | 'pq') => isKnownRevealed(walletID, mode), [walletID]);
@@ -186,6 +186,8 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
       walletID,
       paused,
       network,
+      // Kept on disk (when the owner turned that on) no longer than the pool keeps it.
+      messageExpiryHours: serverInfo?.messageexpiryhours,
       device: isHardware ? deviceId.device : null,
       // The device rebooted or was unplugged: drop the dead handle so the screen
       // falls back to the connect button instead of retrying a broken link.

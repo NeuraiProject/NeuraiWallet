@@ -13,6 +13,7 @@ import { onWalletChanged } from '../../blue_modules/neurai/eventBus';
 import { XnaUnit } from '../../models/xnaUnits';
 import { navigationRef } from '../../NavigationService';
 import { StorageWriteError } from '../../class/storage-errors';
+import { sweepChatHistory } from '../../blue_modules/neurai/depinChatHistory';
 
 const BlueApp = BlueAppClass.getInstance();
 
@@ -252,6 +253,8 @@ export const StorageProvider = ({ children }: { children: React.ReactNode }) => 
           return false;
         }
         triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
+        // The wallet's encrypted chat history goes with it.
+        sweepChatHistory().catch(error => console.debug('handleWalletDeletion: chat history sweep failed', error?.message));
         return true;
       };
 
