@@ -7,23 +7,7 @@
     "never": "nikad",
     "ok": "U redu",
     "storage_is_encrypted": "Vaš spremnik je kriptiran. Za dekripcoju je potrebna lozinka.",
-    "yes": "Da",
-    "no": "Ne",
-    "seed": "Izvor",
-    "success": "Uspjeh"
-  },
-  "azteco": {
-    "success": "Uspjeh"
-  },
-  "entropy": {
-    "save": "Spremi"
-  },
-  "lnd": {
-    "expired": "Isteklo",
-    "refill": "Dopuni",
-    "refill_lnd_balance": "Dopuni Lightning volet saldo",
-    "sameWalletAsInvoiceError": "Buraz! Ne možeš platiti račun s istim voletom s kojim si račun stvorio, ono.",
-    "title": "Uredi novčeke"
+    "yes": "Da"
   },
   "receive": {
     "details_create": "Stvori",
@@ -33,43 +17,28 @@
   },
   "send": {
     "broadcastButton": "Objavi",
-    "confirm_header": "Potvrdi",
-    "confirm_sendNow": "Pošalji sad",
     "create_amount": "Iznos",
-    "create_broadcast": "Objavi",
     "create_details": "Detalji",
     "create_fee": "Trošak slanja",
     "create_memo": "Bilješka",
-    "create_this_is_hex": "Ovoj je hex transakcije, potpisan i spreman za objavljivanje na mrežu.",
-    "create_to": "Za",
-    "create_tx_size": "TX veličina",
     "details_address": "adresa",
     "details_address_field_is_not_valid": "Polje adrese nije ispravno",
     "details_amount_field_is_not_valid": "Iznos nije ispravan",
-    "details_create": "Stvori",
-    "details_fee_field_is_not_valid": "Ovo polje nije ispravno",
     "details_note_placeholder": "bilješka za evidenciju",
     "details_scan": "Skeniraj",
-    "details_total_exceeds_balance": "Iznos je veći od raspoloživog.",
-    "header": "Šalji",
-    "input_done": "U redu",
-    "success_done": "U redu"
+    "header": "Šalji"
   },
   "settings": {
     "about": "Informacije",
     "currency": "Valuta",
     "header": "Postavke",
     "language": "Jezik",
-    "lightning_settings": "Lightning postavke",
     "password": "Lozinka",
     "save": "Spremi"
   },
   "transactions": {
-    "cpfp_create": "Stvori",
     "details_copy": "Kopiraj",
-    "details_title": "Transakcija",
-    "list_title": "transakcije",
-    "transaction": "Transakcija"
+    "details_title": "Transakcija"
   },
   "wallets": {
     "add_create": "Stvori",
@@ -77,19 +46,15 @@
     "add_title": "Dodaj volet",
     "add_wallet_name": "ime voleta:",
     "add_wallet_type": "tip:",
-    "details_address": "Adresa",
     "details_are_you_sure": "Jesi li ziher?",
     "details_delete": "Obriši",
     "details_export_backup": "Izvoz / bekap",
     "details_show_xpub": "Prikaži voletov XPUB",
     "details_title": "Volet",
-    "wallets": "Voleti",
-    "details_type": "Tip",
     "details_yes_delete": "Da, briši",
     "export_title": "izvoz voleta",
     "import_do_import": "Unesi",
     "import_error": "Neuspješan unos. Molimo pažljivo provjerite ispravnost unesenih podataka.",
-    "import_scan_qr": "ili skeniraj QR kod?",
     "import_success": "Uspjeh",
     "import_title": "unesi",
     "list_create_a_button": "dodaj sada",
@@ -101,17 +66,7 @@
     "xpub_copiedToClipboard": "Kopirano u međuspremnik.",
     "xpub_title": "volet XPUB"
   },
-  "multisig": {
-    "confirm": "Potvrdi",
-    "header": "Šalji",
-    "create": "Stvori",
-    "ms_help_title5": "Enable advanced mode"
-  },
-  "cc": {
-    "sort_label": "Oznaka"
-  },
   "addresses": {
-    "sign_placeholder_address": "adresa",
     "type_receive": "Primi",
     "transactions": "transakcije"
   }

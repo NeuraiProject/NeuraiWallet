@@ -16,16 +16,7 @@ struct MarketView: View {
     var body: some View {
       VStack(alignment: .leading, spacing:23 , content: {
         VStack(alignment: .leading, spacing: /*@START_MENU_TOKEN@*/nil/*@END_MENU_TOKEN@*/, content: {
-          Text("Market").font(.headline).foregroundColor(.textColor).bold()
-          Spacer()
-          HStack(alignment: .center, spacing: 0, content: {
-            Text("Next Block").bold().lineLimit(1).font(Font.system(size:11, weight: .medium, design: .default)).foregroundColor(.textColor)
-            Spacer()
-            Text(marketData.formattedNextBlock).padding(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4)).lineLimit(1).minimumScaleFactor(0.1).foregroundColor(.widgetBackground).font(Font.system(size:11, weight: .semibold, design: .default)).background(Color(red: 0.29, green: 0.86, blue: 0.73)).overlay(
-              RoundedRectangle(cornerRadius: 4.0)
-                .stroke(Color.containerGreen, lineWidth: 4.0))
-          })
-
+          Text("XNA").font(.headline).foregroundColor(.textColor).bold()
           Spacer()
           HStack(alignment: .center, spacing: 0, content: {
             Text("Sats/\(Currency.getUserPreferredCurrency())").bold().lineLimit(1).font(Font.system(size:11, weight: .medium, design: .default)).foregroundColor(.textColor)
@@ -51,7 +42,7 @@ struct MarketView: View {
 
 struct MarketView_Previews: PreviewProvider {
     static var previews: some View {
-      MarketView(marketData: MarketData(nextBlock: "26", sats: "9 134", price: "$10,000", rate: 0))
+      MarketView(marketData: MarketData(sats: "9 134", price: "$10,000", rate: 0))
         .previewContext(WidgetPreviewContext(family: .systemSmall))
     }
 }

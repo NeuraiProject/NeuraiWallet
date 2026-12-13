@@ -62,7 +62,7 @@ struct PriceView: View {
     let priceChangePercentage = formattedPriceChangePercentage(currentRate: entry.currentMarketData?.rate, previousRate: entry.previousMarketData?.rate)
     
     return VStack(alignment: .center, spacing: 4) {
-      Text("BTC")
+      Text("XNA")
         .font(.caption)
         .minimumScaleFactor(0.1)
       Text(priceString)
@@ -75,7 +75,7 @@ struct PriceView: View {
           .foregroundColor(priceChangePercentage.contains("-") ? .red : .green)
       }
     }
-    .widgetURL(URL(string: "bluewallet://marketprice"))
+    .widgetURL(URL(string: "neuraiwallet://marketprice"))
   }
   
   private var accessoryInlineView: some View {
@@ -97,7 +97,7 @@ struct PriceView: View {
     let currentPrice = formattedCurrencyString(from: entry.currentMarketData?.rate)
     
     return VStack(alignment: .leading, spacing: 4) {
-      Text("Bitcoin (\(Currency.getUserPreferredCurrency()))")
+      Text("Neurai (\(Currency.getUserPreferredCurrency()))")
         .font(.caption)
         .foregroundColor(.secondary)
       HStack {
@@ -111,7 +111,7 @@ struct PriceView: View {
         }
       }
       
-      if let previousMarketDataPrice = entry.previousMarketData?.price, Int(entry.currentMarketData?.rate ?? 0) != Int(entry.previousMarketData?.rate ?? 0) {
+      if let previousMarketDataPrice = entry.previousMarketData?.price, entry.currentMarketData?.rate != entry.previousMarketData?.rate {
         Text("From \(previousMarketDataPrice)")
           .font(.caption)
           .foregroundColor(.secondary)
@@ -152,13 +152,13 @@ struct PriceView: View {
   private func formattedPriceString(from rate: Double?) -> String {
     let numberFormatter = NumberFormatter()
     numberFormatter.numberStyle = .decimal
-    numberFormatter.maximumFractionDigits = 0
+    numberFormatter.maximumFractionDigits = 8
     return numberFormatter.string(from: NSNumber(value: rate ?? 0)) ?? "--"
   }
   
   private func formattedCurrencyString(from rate: Double?) -> String {
     let numberFormatter = NumberFormatter()
-    numberFormatter.maximumFractionDigits = 0
+    numberFormatter.maximumFractionDigits = 8
     numberFormatter.numberStyle = .currency
     numberFormatter.currencySymbol = fiatUnit(currency: Currency.getUserPreferredCurrency())?.symbol
     return numberFormatter.string(from: NSNumber(value: rate ?? 0)) ?? "--"
@@ -175,14 +175,14 @@ struct PriceView: View {
 struct PriceView_Previews: PreviewProvider {
   static var previews: some View {
     Group {
-      PriceView(entry: PriceWidgetEntry(date: Date(), family: .systemSmall, currentMarketData: MarketData(nextBlock: "", sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00"), previousMarketData: emptyMarketData))
+      PriceView(entry: PriceWidgetEntry(date: Date(), family: .systemSmall, currentMarketData: MarketData(sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00"), previousMarketData: emptyMarketData))
         .previewContext(WidgetPreviewContext(family: .systemSmall)).padding()
       if #available(iOSApplicationExtension 16.0, *) {
-        PriceView(entry: PriceWidgetEntry(date: Date(), family: .accessoryCircular, currentMarketData: MarketData(nextBlock: "", sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00"), previousMarketData: emptyMarketData))
+        PriceView(entry: PriceWidgetEntry(date: Date(), family: .accessoryCircular, currentMarketData: MarketData(sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00"), previousMarketData: emptyMarketData))
           .previewContext(WidgetPreviewContext(family: .accessoryCircular))
-        PriceView(entry: PriceWidgetEntry(date: Date(), family: .accessoryInline, currentMarketData: MarketData(nextBlock: "", sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00"), previousMarketData: emptyMarketData))
+        PriceView(entry: PriceWidgetEntry(date: Date(), family: .accessoryInline, currentMarketData: MarketData(sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00"), previousMarketData: emptyMarketData))
           .previewContext(WidgetPreviewContext(family: .accessoryInline))
-        PriceView(entry: PriceWidgetEntry(date: Date(), family: .accessoryRectangular, currentMarketData: MarketData(nextBlock: "", sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00"), previousMarketData: emptyMarketData))
+        PriceView(entry: PriceWidgetEntry(date: Date(), family: .accessoryRectangular, currentMarketData: MarketData(sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00"), previousMarketData: emptyMarketData))
           .previewContext(WidgetPreviewContext(family: .accessoryRectangular))
       }
     }

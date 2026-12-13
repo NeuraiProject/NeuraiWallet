@@ -129,9 +129,9 @@ const SelectWallet: React.FC = () => {
     return (
       <SafeArea>
         <View style={styles.noWallets}>
-          <BlueText style={styles.center}>{loc.wallets.select_no_bitcoin}</BlueText>
+          <BlueText style={styles.center}>{loc.wallets.select_no_wallet}</BlueText>
           <BlueSpacing20 />
-          <BlueText style={styles.center}>{noWalletExplanationText || loc.wallets.select_no_bitcoin_exp}</BlueText>
+          <BlueText style={styles.center}>{noWalletExplanationText || loc.wallets.select_no_wallet_exp}</BlueText>
         </View>
       </SafeArea>
     );

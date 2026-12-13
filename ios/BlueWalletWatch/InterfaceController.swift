@@ -59,6 +59,8 @@ class InterfaceController: WKInterfaceController {
   }
   
   override func contextForSegue(withIdentifier segueIdentifier: String, in table: WKInterfaceTable, rowIndex: Int) -> Any? {
-    return rowIndex
+    let wallets = WatchDataSource.shared.wallets
+    guard wallets.indices.contains(rowIndex) else { return nil }
+    return wallets[rowIndex].id
   }
 }

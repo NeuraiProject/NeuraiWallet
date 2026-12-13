@@ -4,7 +4,7 @@ name: Tests
 # https://medium.com/@reime005/the-best-ci-cd-for-react-native-with-e2e-support-4860b4aaab29
 
 # No secrets: the unit and integration suites use test-only fixtures and a
-# local server. The Bitcoin-era mnemonic secrets were read by no test here.
+# local server.
 
 on: [pull_request]
 

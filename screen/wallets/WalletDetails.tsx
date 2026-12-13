@@ -49,9 +49,6 @@ const WalletDetails: React.FC = () => {
   const [backdoorPressed, setBackdoorPressed] = useState<number>(0);
   const walletRef = useRef<TWallet | undefined>(wallets.find(w => w.getID() === walletID));
   const wallet = walletRef.current as TWallet;
-  // BIP47 (Bitcoin-only) and hardware-wallet flags don't apply to Neurai
-  // wallets; the screens that consumed these states are gone.
-
   const { navigate, navigateToWalletsList, goBack } = useExtendedNavigation();
   const p = useSettingsPalette();
   const insets = useSafeAreaInsets();
@@ -182,8 +179,6 @@ const WalletDetails: React.FC = () => {
       { text: loc.wallets.details_export_share, onPress: () => writeFileAndExport(fileName, exportHistoryContent(), true) },
     ]);
   }, [exportHistoryContent, fileName]);
-
-  // BIP47 contacts panel is no longer reachable on Neurai wallets.
 
   useFocusEffect(
     useCallback(() => {

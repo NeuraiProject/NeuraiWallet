@@ -113,9 +113,6 @@ class AppDelegate: RCTAppDelegate, UNUserNotificationCenterDelegate {
             "WidgetCommunicationLatestTransactionIsUnconfirmed",
             "preferredCurrency",
             "preferredCurrencyLocale",
-            "electrum_host",
-            "electrum_tcp_port",
-            "electrum_ssl_port"
         ]
 
         for key in keys {
@@ -282,9 +279,6 @@ class AppDelegate: RCTAppDelegate, UNUserNotificationCenterDelegate {
             "WidgetCommunicationLatestTransactionIsUnconfirmed",
             "preferredCurrency",
             "preferredCurrencyLocale",
-            "electrum_host",
-            "electrum_tcp_port",
-            "electrum_ssl_port"
         ]
 
         if keys.contains(keyPath) {
@@ -480,7 +474,7 @@ class AppDelegate: RCTAppDelegate, UNUserNotificationCenterDelegate {
     }
     
     @objc func showHelp(_ sender: Any) {
-        if let url = URL(string: "https://bluewallet.io/docs") {
+        if let url = URL(string: "https://github.com/neuraiproject/NeuraiWallet#readme") {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
     }

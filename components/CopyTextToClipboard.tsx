@@ -71,9 +71,9 @@ const CopyTextToClipboard = forwardRef<CopyTextToClipboardHandle, CopyTextToClip
           </Animated.Text>
         );
       }
-      if (address.toLocaleLowerCase().startsWith('bitcoin:')) {
-        const prefix = address.slice(0, 8); // "bitcoin:"
-        const afterPrefix = address.slice(8);
+      if (address.toLowerCase().startsWith('xna:')) {
+        const prefix = address.slice(0, 4);
+        const afterPrefix = address.slice(4);
 
         const qIndex = afterPrefix.indexOf('?');
 

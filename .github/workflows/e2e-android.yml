@@ -1,7 +1,6 @@
 name: Tests e2e Android
 
-# Manual only: the Detox specs under tests/e2e/ are BlueWallet's and still test
-# removed Bitcoin flows. Back on pull requests once there is a Neurai suite.
+# Run the Neurai smoke tests manually on a fresh emulator or simulator.
 on: workflow_dispatch
 
 permissions:

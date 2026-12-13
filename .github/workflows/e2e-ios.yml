@@ -1,7 +1,6 @@
 name: Tests e2e iOS
 
-# Manual only: the Apple targets are not released yet, and the Detox specs are
-# still BlueWallet's.
+# Run the Neurai smoke tests manually on a fresh emulator or simulator.
 on: workflow_dispatch
 
 permissions:

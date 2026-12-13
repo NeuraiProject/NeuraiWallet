@@ -15,7 +15,7 @@ import DefaultPreference from 'react-native-default-preference';
 
 import { GROUP_IO_BLUEWALLET } from '../currency';
 import { CHAIN_PARAMS, chainFor, type NeuraiNetwork } from './networkConfig';
-import { getWssUrlOverride, isOverridesLoaded, loadOverrides } from './backendOverrides';
+import { getElectrumUrlOverride, getWssUrlOverride, isOverridesLoaded, loadOverrides } from './backendOverrides';
 import { isCleartextAllowedHost } from './localNetwork';
 
 export interface DepinRpcConfig {
@@ -58,16 +58,18 @@ const wssCache = new Map<NeuraiNetwork, string>();
 const incompatibleWss = new Map<NeuraiNetwork, string>();
 let loaded = false;
 
-export type DepinSuspension = 'not_loaded' | 'incompatible';
+export type DepinSuspension = 'not_loaded' | 'incompatible' | 'electrum';
 
 /** DePIN sends nothing: its settings are not read yet, or the saved server is no longer allowed. */
 export class DepinServerSuspendedError extends Error {
   readonly reason: DepinSuspension;
   constructor(reason: DepinSuspension) {
     super(
-      reason === 'incompatible'
-        ? 'The saved DePIN server is no longer allowed: change it or choose the wallet server'
-        : 'The DePIN server settings are still loading',
+      reason === 'electrum'
+        ? 'Electrum does not support DePIN. Choose a separate DePIN server.'
+        : reason === 'incompatible'
+          ? 'The saved DePIN server is no longer allowed: change it or choose the wallet server'
+          : 'The DePIN server settings are still loading',
     );
     this.name = 'DepinServerSuspendedError';
     this.reason = reason;
@@ -141,6 +143,7 @@ export function getIncompatibleDepinServer(network: NeuraiNetwork): string | und
 export function getDepinSuspension(network: NeuraiNetwork): DepinSuspension | null {
   if (incompatibleWss.has(network)) return 'incompatible';
   if (!loaded || !isOverridesLoaded()) return 'not_loaded';
+  if (!wssCache.has(network) && getElectrumUrlOverride(network)) return 'electrum';
   return null;
 }
 
@@ -176,6 +179,7 @@ export function getDepinRpcConfig(network: NeuraiNetwork): DepinRpcConfig {
   const url =
     incompatibleWss.get(network) ??
     wssCache.get(network) ??
+    getElectrumUrlOverride(network) ??
     getWssUrlOverride(network) ??
     CHAIN_PARAMS[chainFor(network, 'legacy')].defaultWssUrl;
   return { url };

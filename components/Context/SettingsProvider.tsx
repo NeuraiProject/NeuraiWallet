@@ -2,15 +2,13 @@ import React, { createContext, useCallback, useEffect, useMemo, useState } from 
 import DefaultPreference from 'react-native-default-preference';
 import { isReadClipboardAllowed, setReadClipboardAllowed } from '../../blue_modules/clipboard';
 import { getPreferredCurrency, GROUP_IO_BLUEWALLET, initCurrencyDaemon, setPreferredCurrency } from '../../blue_modules/currency';
-import { clearUseURv1, isURv1Enabled, setUseURv1 } from '../../blue_modules/ur';
 import { saveLanguage, STORAGE_KEY } from '../../loc';
-import { FiatUnit, TFiatUnit } from '../../models/fiatUnit';
+import { FiatUnit, FiatUnitType } from '../../models/fiatUnit';
 import {
   getEnabled as getIsDeviceQuickActionsEnabled,
   setEnabled as setIsDeviceQuickActionsEnabled,
 } from '../../hooks/useDeviceQuickActions';
 import { getIsHandOffUseEnabled, setIsHandOffUseEnabled } from '../HandOffComponent';
-import { useStorage } from '../../hooks/context/useStorage';
 import { setSingleAddressForAll } from '../../blue_modules/neurai/addressPolicy';
 import { XnaUnit } from '../../models/xnaUnits';
 import { TotalWalletsBalanceKey, TotalWalletsBalancePreferredUnit } from '../TotalWalletsBalance';
@@ -23,7 +21,6 @@ import {
   saveBlockExplorer,
   saveTestnetBlockExplorer,
 } from '../../models/blockExplorer';
-import * as BlueElectrum from '../../blue_modules/BlueElectrum';
 import { isBalanceDisplayAllowed, setBalanceDisplayAllowed } from '../../hooks/useWidgetCommunication';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { NeuraiNetwork } from '../../blue_modules/neurai/networkConfig';
@@ -191,8 +188,8 @@ export const setUnseenNetworksStorageFunc = async (value: UnseenNetworks): Promi
 };
 
 interface SettingsContextType {
-  preferredFiatCurrency: TFiatUnit;
-  setPreferredFiatCurrencyStorage: (currency: TFiatUnit) => Promise<void>;
+  preferredFiatCurrency: FiatUnitType;
+  setPreferredFiatCurrencyStorage: (currency: FiatUnitType) => Promise<void>;
   language: string;
   setLanguageStorage: (language: string) => Promise<void>;
   isHandOffUseEnabled: boolean;
@@ -201,8 +198,6 @@ interface SettingsContextType {
   setIsPrivacyBlurEnabled: (value: boolean) => void;
   isWidgetBalanceDisplayAllowed: boolean;
   setIsWidgetBalanceDisplayAllowedStorage: (value: boolean) => Promise<void>;
-  isLegacyURv1Enabled: boolean;
-  setIsLegacyURv1EnabledStorage: (value: boolean) => Promise<void>;
   isClipboardGetContentEnabled: boolean;
   setIsClipboardGetContentEnabledStorage: (value: boolean) => Promise<void>;
   isQuickActionsEnabled: boolean;
@@ -215,8 +210,6 @@ interface SettingsContextType {
   setBlockExplorerStorage: (explorer: BlockExplorer) => Promise<boolean>;
   selectedTestnetBlockExplorer: BlockExplorer;
   setTestnetBlockExplorerStorage: (explorer: BlockExplorer) => Promise<boolean>;
-  isElectrumDisabled: boolean;
-  setIsElectrumDisabled: (value: boolean) => void;
   isPQAddressReuseEnabled: boolean;
   setIsPQAddressReuseEnabledStorage: (value: boolean) => Promise<void>;
   /** Every Legacy and ECDSA wallet uses only its first address. */
@@ -246,8 +239,6 @@ const defaultSettingsContext: SettingsContextType = {
   setIsPrivacyBlurEnabled: () => {},
   isWidgetBalanceDisplayAllowed: true,
   setIsWidgetBalanceDisplayAllowedStorage: async () => {},
-  isLegacyURv1Enabled: false,
-  setIsLegacyURv1EnabledStorage: async () => {},
   isClipboardGetContentEnabled: true,
   setIsClipboardGetContentEnabledStorage: async () => {},
   isQuickActionsEnabled: true,
@@ -260,8 +251,6 @@ const defaultSettingsContext: SettingsContextType = {
   setBlockExplorerStorage: async () => false,
   selectedTestnetBlockExplorer: BLOCK_EXPLORERS.testnet,
   setTestnetBlockExplorerStorage: async () => false,
-  isElectrumDisabled: false,
-  setIsElectrumDisabled: () => {},
   isPQAddressReuseEnabled: true,
   setIsPQAddressReuseEnabledStorage: async () => {},
   isSingleAddressEnabled: false,
@@ -277,26 +266,22 @@ const defaultSettingsContext: SettingsContextType = {
 export const SettingsContext = createContext<SettingsContextType>(defaultSettingsContext);
 
 export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.memo(({ children }: { children: React.ReactNode }) => {
-  const [preferredFiatCurrency, setPreferredFiatCurrencyState] = useState<TFiatUnit>(FiatUnit.USD);
+  const [preferredFiatCurrency, setPreferredFiatCurrencyState] = useState<FiatUnitType>(FiatUnit.USD);
   const [language, setLanguage] = useState<string>('en');
   const [isHandOffUseEnabled, setIsHandOffUseEnabledState] = useState<boolean>(false);
   const [isPrivacyBlurEnabled, setIsPrivacyBlurEnabled] = useState<boolean>(true);
   const [isWidgetBalanceDisplayAllowed, setIsWidgetBalanceDisplayAllowed] = useState<boolean>(true);
-  const [isLegacyURv1Enabled, setIsLegacyURv1Enabled] = useState<boolean>(false);
   const [isClipboardGetContentEnabled, setIsClipboardGetContentEnabled] = useState<boolean>(true);
   const [isQuickActionsEnabled, setIsQuickActionsEnabled] = useState<boolean>(true);
   const [isTotalBalanceEnabled, setIsTotalBalanceEnabled] = useState<boolean>(true);
   const [totalBalancePreferredUnit, setTotalBalancePreferredUnit] = useState<XnaUnit>(XnaUnit.XNA);
   const [selectedBlockExplorer, setSelectedBlockExplorer] = useState<BlockExplorer>(BLOCK_EXPLORERS.default);
   const [selectedTestnetBlockExplorer, setSelectedTestnetBlockExplorer] = useState<BlockExplorer>(BLOCK_EXPLORERS.testnet);
-  const [isElectrumDisabled, setIsElectrumDisabled] = useState<boolean>(true);
   const [isPQAddressReuseEnabled, setIsPQAddressReuseEnabled] = useState<boolean>(true);
   const [isSingleAddressEnabled, setIsSingleAddressEnabled] = useState<boolean>(false);
   const [themeMode, setThemeMode] = useState<ThemeMode>('system');
   const [selectedNetwork, setSelectedNetwork] = useState<NeuraiNetwork>(DEFAULT_SELECTED_NETWORK);
   const [unseenNetworks, setUnseenNetworks] = useState<UnseenNetworks>(NO_UNSEEN);
-
-  const { walletsInitialized } = useStorage();
 
   useEffect(() => {
     const loadSettings = async () => {
@@ -306,11 +291,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.m
         console.error('Error setting preference name:', e);
       }
 
-      // BlueElectrum is dead code for NeuraiWallet (we use the RPC backend in
-      // blue_modules/neurai). Force the flag on so consumers like
-      // `WalletTransactions` don't pause auto-refresh and we never reach the
-      // `connectMain()` path below.
-      setIsElectrumDisabled(true);
       const promises: Promise<void>[] = [
         getIsHandOffUseEnabled().then(handOff => {
           setIsHandOffUseEnabledState(handOff);
@@ -320,9 +300,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.m
         }),
         isBalanceDisplayAllowed().then(balanceDisplayAllowed => {
           setIsWidgetBalanceDisplayAllowed(balanceDisplayAllowed);
-        }),
-        isURv1Enabled().then(urv1Enabled => {
-          setIsLegacyURv1Enabled(urv1Enabled);
         }),
         isReadClipboardAllowed().then(clipboardEnabled => {
           setIsClipboardGetContentEnabled(clipboardEnabled);
@@ -381,29 +358,16 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.m
       .then(getPreferredCurrency)
       .then(currency => {
         console.debug('SettingsContext currency:', currency);
-        setPreferredFiatCurrencyState(currency as TFiatUnit);
+        setPreferredFiatCurrencyState(currency);
       })
       .catch(e => {
         console.error('Error initializing currency daemon or getting preferred currency:', e);
       });
   }, []);
 
-  useEffect(() => {
-    // Make sure we never accidentally open a Bitcoin Electrum socket — the
-    // hosts in BlueElectrum.ts (electrum1.bluewallet.io etc.) can't serve
-    // Neurai data and produce noisy reconnect loops.
-    if (walletsInitialized) {
-      BlueElectrum.forceDisconnect();
-    }
-  }, [walletsInitialized]);
-
-  const setPreferredFiatCurrencyStorage = useCallback(async (currency: TFiatUnit): Promise<void> => {
-    try {
-      await setPreferredCurrency(currency);
-      setPreferredFiatCurrencyState(currency);
-    } catch (e) {
-      console.error('Error setting preferredFiatCurrency:', e);
-    }
+  const setPreferredFiatCurrencyStorage = useCallback(async (currency: FiatUnitType): Promise<void> => {
+    await setPreferredCurrency(currency);
+    setPreferredFiatCurrencyState(currency);
   }, []);
 
   const setLanguageStorage = useCallback(async (newLanguage: string): Promise<void> => {
@@ -431,19 +395,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.m
       setIsWidgetBalanceDisplayAllowed(value);
     } catch (e) {
       console.error('Error setting isWidgetBalanceDisplayAllowed:', e);
-    }
-  }, []);
-
-  const setIsLegacyURv1EnabledStorage = useCallback(async (value: boolean): Promise<void> => {
-    try {
-      if (value) {
-        await setUseURv1();
-      } else {
-        await clearUseURv1();
-      }
-      setIsLegacyURv1Enabled(value);
-    } catch (e) {
-      console.error('Error setting isLegacyURv1Enabled:', e);
     }
   }, []);
 
@@ -580,8 +531,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.m
       setIsPrivacyBlurEnabled,
       isWidgetBalanceDisplayAllowed,
       setIsWidgetBalanceDisplayAllowedStorage,
-      isLegacyURv1Enabled,
-      setIsLegacyURv1EnabledStorage,
       isClipboardGetContentEnabled,
       setIsClipboardGetContentEnabledStorage,
       isQuickActionsEnabled,
@@ -594,8 +543,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.m
       setBlockExplorerStorage,
       selectedTestnetBlockExplorer,
       setTestnetBlockExplorerStorage,
-      isElectrumDisabled,
-      setIsElectrumDisabled,
       isPQAddressReuseEnabled,
       setIsPQAddressReuseEnabledStorage,
       isSingleAddressEnabled,
@@ -618,8 +565,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.m
       setIsPrivacyBlurEnabled,
       isWidgetBalanceDisplayAllowed,
       setIsWidgetBalanceDisplayAllowedStorage,
-      isLegacyURv1Enabled,
-      setIsLegacyURv1EnabledStorage,
       isClipboardGetContentEnabled,
       setIsClipboardGetContentEnabledStorage,
       isQuickActionsEnabled,
@@ -632,7 +577,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = React.m
       setBlockExplorerStorage,
       selectedTestnetBlockExplorer,
       setTestnetBlockExplorerStorage,
-      isElectrumDisabled,
       isPQAddressReuseEnabled,
       setIsPQAddressReuseEnabledStorage,
       isSingleAddressEnabled,

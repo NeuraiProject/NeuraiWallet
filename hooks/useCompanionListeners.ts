@@ -32,20 +32,11 @@ import useHandoffListener from './useHandoffListener';
 import useMenuElements from './useMenuElements';
 import { useExtendedNavigation } from './useExtendedNavigation';
 
-const ClipboardContentType = Object.freeze({
-  BITCOIN: 'BITCOIN',
-  LIGHTNING: 'LIGHTNING',
-  // What the clipboard can usefully hold in this fork. The two Bitcoin-era
-  // entries are kept because the suggestion sheet still knows how to word them,
-  // but the only one this wallet offers is a Neurai Connect pairing.
-  NEURAI_CONNECT: 'NEURAI_CONNECT',
-});
-
 /**
  * Hook that initializes all companion listeners and functionality without rendering a component
  */
 const useCompanionListeners = (skipIfNotInitialized = true) => {
-  const { wallets, addWallet, saveToDisk, fetchAndSaveWalletTransactions, setSharedCosigner, walletsInitialized } = useStorage();
+  const { wallets, fetchAndSaveWalletTransactions, walletsInitialized } = useStorage();
   const { setSelectedNetworkStorage } = useSettings();
   const appState = useRef<AppStateStatus>(AppState.currentState);
   const clipboardContent = useRef<undefined | string>(undefined);
@@ -179,13 +170,6 @@ const useCompanionListeners = (skipIfNotInitialized = true) => {
           }
         }
       }
-
-      // Skipped: the global `refreshAllWalletTransactions()` call that used
-      // to run here drags the Bitcoin pipeline (BlueElectrum.waitTillConnected,
-      // sender payment codes, etc.) and blocks the JS thread for several
-      // seconds at cold start. In this app all wallets are Neurai variants
-      // and they refresh themselves via the WSS push handler, so we don't
-      // need a synchronous global refresh on every Firebase notification.
     } catch (error) {
       console.error('Failed to process push notifications:', error);
     }
@@ -203,7 +187,7 @@ const useCompanionListeners = (skipIfNotInitialized = true) => {
   // opens the send flow, which the route-based matcher cannot do on its own.
   const openPayment = useCallback(
     (payment: NeuraiPaymentUri): void => {
-      if (!openNeuraiPaymentUri(navigationRef, wallets, payment)) presentAlert({ message: loc.wallets.select_no_bitcoin });
+      if (!openNeuraiPaymentUri(navigationRef, wallets, payment)) presentAlert({ message: loc.wallets.select_no_wallet });
     },
     [wallets],
   );
@@ -221,8 +205,8 @@ const useCompanionListeners = (skipIfNotInitialized = true) => {
           console.error('Failed to decode URL, using original', e);
           decodedUrl = event.url;
         }
-        const fileName = decodedUrl.split('/').pop()?.toLowerCase() || '';
-        if (/\.(jpe?g|png)$/i.test(fileName)) {
+        let url = event.url;
+        if (/^(file|content):/i.test(url) && /\.(jpe?g|png)$/i.test(decodedUrl)) {
           let base64: string;
           try {
             base64 = await RNFS.readFile(decodedUrl, 'base64');
@@ -234,69 +218,36 @@ const useCompanionListeners = (skipIfNotInitialized = true) => {
             throw new Error(loc.send.qr_error_no_qrcode);
           }
           triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
-          NeuraiUriMatch.navigationRouteFor(
-            { url: qrValue },
-            (value: NeuraiUriRoute) => navigationRef.navigate(...(value as [string, object])),
-            {
-              wallets,
-              addWallet,
-              saveToDisk,
-              setSharedCosigner,
-            },
-            { onPayment: payment => openPayment(payment) },
-          );
-        } else {
-          NeuraiUriMatch.navigationRouteFor(
-            event,
-            (value: NeuraiUriRoute) => navigationRef.navigate(...(value as [string, object])),
-            {
-              wallets,
-              addWallet,
-              saveToDisk,
-              setSharedCosigner,
-            },
-            { onPayment: payment => openPayment(payment) },
-          );
+          url = qrValue;
         }
+        NeuraiUriMatch.navigationRouteFor({ url }, (value: NeuraiUriRoute) => navigationRef.navigate(...value), {
+          receiveWalletID: wallets[0]?.getID(),
+          onPayment: openPayment,
+        });
       } catch (err: any) {
         console.error('Error in handleOpenURL:', err);
         triggerHapticFeedback(HapticFeedbackTypes.NotificationError);
         presentAlert({ message: err.message || loc.send.qr_error_no_qrcode });
       }
     },
-    [wallets, addWallet, saveToDisk, setSharedCosigner, shouldActivateListeners, openPayment],
+    [wallets, shouldActivateListeners, openPayment],
   );
 
   const showClipboardAlert = useCallback(
-    ({ contentType }: { contentType: undefined | string }) => {
+    (clipboard: string) => {
       if (!shouldActivateListeners) return;
-
       triggerHapticFeedback(HapticFeedbackTypes.ImpactLight);
-      getClipboardContent().then(clipboard => {
-        if (!clipboard) return;
-        ActionSheet.showActionSheetWithOptions(
-          {
-            title: loc._.clipboard,
-            message:
-              contentType === ClipboardContentType.NEURAI_CONNECT
-                ? loc.connect.clipboard_pairing
-                : contentType === ClipboardContentType.BITCOIN
-                  ? loc.wallets.clipboard_bitcoin
-                  : loc.wallets.clipboard_lightning,
-            options: [loc._.cancel, loc._.continue],
-            cancelButtonIndex: 0,
-          },
-          buttonIndex => {
-            switch (buttonIndex) {
-              case 0:
-                break;
-              case 1:
-                handleOpenURL({ url: clipboard });
-                break;
-            }
-          },
-        );
-      });
+      ActionSheet.showActionSheetWithOptions(
+        {
+          title: loc._.clipboard,
+          message: loc.connect.clipboard_pairing,
+          options: [loc._.cancel, loc._.continue],
+          cancelButtonIndex: 0,
+        },
+        buttonIndex => {
+          if (buttonIndex === 1) handleOpenURL({ url: clipboard });
+        },
+      );
     },
     [handleOpenURL, shouldActivateListeners],
   );
@@ -317,16 +268,8 @@ const useCompanionListeners = (skipIfNotInitialized = true) => {
         if (processed) return;
         const clipboard = await getClipboardContent();
         if (!clipboard) return;
-        const isAddressFromStoredWallet = wallets.some(wallet => {
-          return wallet.isAddressValid && wallet.isAddressValid(clipboard) && wallet.weOwnAddress(clipboard);
-        });
-        // The old gate was `DeeplinkSchemaMatch.isBitcoinAddress`, which no
-        // Neurai address ever satisfies: the suggestion was dead code. What is
-        // worth offering here is a Neurai Connect pairing copied from a desktop
-        // browser, which is exactly the case where the QR code cannot be scanned.
-        const isConnectPairing = NeuraiUriMatch.isConnectUri(clipboard);
-        if (!isAddressFromStoredWallet && clipboardContent.current !== clipboard && isConnectPairing) {
-          showClipboardAlert({ contentType: ClipboardContentType.NEURAI_CONNECT });
+        if (clipboardContent.current !== clipboard && NeuraiUriMatch.isConnectUri(clipboard)) {
+          showClipboardAlert(clipboard);
         }
         clipboardContent.current = clipboard;
       }

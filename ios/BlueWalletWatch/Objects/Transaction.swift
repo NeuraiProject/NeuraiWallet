@@ -53,7 +53,7 @@ extension Transaction {
         ]
     }
     
-func formattedAmount(for unit: BitcoinUnit) -> String {
+func formattedAmount(for unit: XnaUnit) -> String {
         return amount.formatted(as: unit)
     }
 }

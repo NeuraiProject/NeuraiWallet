@@ -254,7 +254,7 @@ const QRCode: React.FC<QRCodeProps> = ({
       'gradient' in fill ? { fill: `url(#${gradientId(fill.gradient)})` } : { fill: fill.color, fillOpacity: fill.opacity };
 
     return (
-      <Svg ref={svgRef} testID="BitcoinAddressQRCode" width={size} height={(size * height) / width} viewBox={`0 0 ${width} ${height}`}>
+      <Svg ref={svgRef} testID="XnaAddressQRCode" width={size} height={(size * height) / width} viewBox={`0 0 ${width} ${height}`}>
         {gradients.length > 0 && (
           <Defs>
             {gradients.map((g, i) => {

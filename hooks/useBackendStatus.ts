@@ -21,6 +21,12 @@ const TIMEOUT_MS = 10_000;
 
 let cache: { at: number; statuses: BackendStatuses } | null = null;
 
+let revision = 0;
+export function invalidateBackendStatus() {
+  revision++;
+  cache = null;
+}
+
 const withTimeout = <T>(promise: Promise<T>): Promise<T> =>
   new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('timeout')), TIMEOUT_MS);
@@ -37,8 +43,9 @@ const withTimeout = <T>(promise: Promise<T>): Promise<T> =>
   });
 
 async function check(network: NeuraiNetwork): Promise<BackendStatus> {
-  const backend = createDefaultBackend(network, 'legacy');
+  let backend: ReturnType<typeof createDefaultBackend> | undefined;
   try {
+    backend = createDefaultBackend(network, 'legacy');
     // The first call connects and reads the tip from the handshake; the ping
     // after it measures the round trip alone.
     const height = await withTimeout(backend.getTipHeight());
@@ -49,7 +56,7 @@ async function check(network: NeuraiNetwork): Promise<BackendStatus> {
   } catch {
     return { state: 'fail' };
   } finally {
-    (backend as { disconnect?: () => void }).disconnect?.();
+    backend?.disconnect?.();
   }
 }
 
@@ -66,7 +73,7 @@ export interface BackendStatusDetails {
 export function useBackendStatusDetails(): BackendStatusDetails {
   const [statuses, setStatuses] = useState<BackendStatuses>(() => cache?.statuses ?? CHECKING);
   const [checkedAt, setCheckedAt] = useState<number | null>(() => cache?.at ?? null);
-  const running = useRef(false);
+  const running = useRef<number | null>(null);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -77,17 +84,19 @@ export function useBackendStatusDetails(): BackendStatusDetails {
   }, []);
 
   const run = useCallback(async (force: boolean) => {
-    if (running.current) return;
+    if (running.current === revision) return;
     if (!force && cache && Date.now() - cache.at < FRESH_MS) {
       setStatuses(cache.statuses);
       setCheckedAt(cache.at);
       return;
     }
-    running.current = true;
+    const current = revision;
+    running.current = current;
     setStatuses(CHECKING);
     try {
       await loadOverrides();
       const results = await Promise.all(NETWORKS.map(check));
+      if (current !== revision) return;
       const next: BackendStatuses = { mainnet: results[0], testnet: results[1] };
       cache = { at: Date.now(), statuses: next };
       if (mounted.current) {
@@ -95,7 +104,7 @@ export function useBackendStatusDetails(): BackendStatusDetails {
         setCheckedAt(cache.at);
       }
     } finally {
-      running.current = false;
+      if (running.current === current) running.current = null;
     }
   }, []);
 

@@ -2,8 +2,6 @@ import { Platform } from 'react-native';
 import { check, request, PERMISSIONS, RESULTS } from 'react-native-permissions';
 import { navigationRef } from '../NavigationService.ts';
 
-let scanWasBBQR = false;
-
 const isCameraAuthorizationStatusGranted = async () => {
   const status = await check(Platform.OS === 'android' ? PERMISSIONS.ANDROID.CAMERA : PERMISSIONS.IOS.CAMERA);
   return status === RESULTS.GRANTED;
@@ -19,19 +17,10 @@ const scanQrHelper = async (): Promise<string> => {
     if (navigationRef.isReady()) {
       navigationRef.navigate('ScanQRCode', {
         showFileImportButton: true,
-        onBarScanned: (data: string, useBBQR: true) => {
-          // this is not a flag of most recent BBQR format, its a flag if in a lifetime or app there was a BBQR scan
-          scanWasBBQR = scanWasBBQR || useBBQR;
-          resolve(data);
-        },
+        onBarScanned: resolve,
       });
     }
   });
 };
 
-const getScanWasBBQR = () => scanWasBBQR;
-const resetScanWasBBQR = () => {
-  scanWasBBQR = false;
-};
-
-export { isCameraAuthorizationStatusGranted, requestCameraAuthorization, scanQrHelper, getScanWasBBQR, resetScanWasBBQR };
+export { isCameraAuthorizationStatusGranted, requestCameraAuthorization, scanQrHelper };

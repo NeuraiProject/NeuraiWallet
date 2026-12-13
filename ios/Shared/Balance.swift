@@ -1,7 +1,7 @@
 import Foundation
 
 class Balance {
-    static func formatBalance(_ balance: Decimal, toUnit: BitcoinUnit, withFormatting: Bool = false, completion: @escaping (String) -> Void) {
+    static func formatBalance(_ balance: Decimal, toUnit: XnaUnit, withFormatting: Bool = false, completion: @escaping (String) -> Void) {
       switch toUnit {
       case .sats:
         if withFormatting {
@@ -14,7 +14,7 @@ class Balance {
         
       default:
         let value = balance / Decimal(100_000_000)
-        completion("\(value) BTC") // Localize unit names as needed.
+        completion("\(value) XNA") // Localize unit names as needed.
       }
     }
 
@@ -27,7 +27,7 @@ class Balance {
                     completion("Error: \(error?.localizedDescription ?? "Unknown error")")
                     return
                 }
-                let rate = Decimal(string: dataStore.rate) ?? Decimal(0)
+                let rate = Decimal(dataStore.rateDouble)
                 let convertedAmount = (satoshi / Decimal(100_000_000)) * rate
                 completion("\(convertedAmount) \(currency)")
             }
@@ -36,15 +36,15 @@ class Balance {
 }
 
 extension Decimal {
-  func formatted(as unit: BitcoinUnit, withFormatting: Bool = false) -> String {
+  func formatted(as unit: XnaUnit, withFormatting: Bool = false) -> String {
         switch unit {
         case .sats:
             return withFormatting ? NumberFormatter.localizedString(from: self as NSNumber, number: .decimal) + " SATS" : "\(self) SATS"
         case .localCurrency:
             let userDefaults = UserDefaults(suiteName: UserDefaultsGroupKey.GroupName.rawValue)
             if let widgetData = userDefaults?.object(forKey: MarketData.string) as? Data,
-               let marketData = try? JSONDecoder().decode(MarketData.self, from: widgetData) {
-                let rate = Decimal(marketData.rate)
+               let marketData = try? PropertyListDecoder().decode(WidgetDataStore.self, from: widgetData) {
+                let rate = Decimal(marketData.rateDouble)
                 let convertedAmount = (self / Decimal(100_000_000)) * rate
                 return "\(convertedAmount) \(Currency.getUserPreferredCurrency())"
             } else {
@@ -52,7 +52,7 @@ extension Decimal {
             }
         default:
             let value = self / Decimal(100_000_000)
-            return "\(value) BTC"
+            return "\(value) XNA"
         }
     }
 }

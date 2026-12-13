@@ -18,7 +18,7 @@ struct PriceWidget: Widget {
             PriceWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("Price")
-        .description("View the current price of Bitcoin.")
+        .description("View the current price of Neurai.")
         .supportedFamilies(supportedFamilies)
         .contentMarginsDisabledIfAvailable() 
     }
@@ -51,7 +51,7 @@ struct PriceWidget_Previews: PreviewProvider {
     }
 }
 
-let previewMarketData = MarketData(nextBlock: "", sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00")
+let previewMarketData = MarketData(sats: "", price: "$10,000", rate: 10000, dateString: "2019-09-18T17:27:00+00:00")
 
 @available(iOS 14.0, *)
 struct PreviewData {

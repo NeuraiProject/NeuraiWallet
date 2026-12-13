@@ -8,15 +8,13 @@ import Share from 'react-native-share';
 import presentAlert from '../components/Alert';
 import loc from '../loc';
 import { isDesktop } from './environment';
-import { readFile } from './react-native-bw-file-access';
-import { base64ToUint8Array, uint8ArrayToString } from './uint8array-extras/index';
 
 const _sanitizeFileName = (fileName: string) => {
   // Remove any path delimiters and non-alphanumeric characters except for -, _, and .
   return fileName.replace(/[^a-zA-Z0-9\-_.]/g, '');
 };
 
-export const isCancel = (err: any): boolean => {
+const isCancel = (err: any): boolean => {
   return err.code && err.code === errorCodes.OPERATION_CANCELED;
 };
 
@@ -69,40 +67,6 @@ export const writeFileAndExport = async function (fileName: string, contents: st
   } catch (error: any) {
     console.error(error);
     presentAlert({ message: error.message });
-  }
-};
-
-/**
- * Opens & reads *.psbt files, and returns base64 psbt. FALSE if something went wrong (wont throw).
- */
-export const openSignedTransaction = async function (): Promise<string | false> {
-  try {
-    const [res] = await pick({
-      type: [types.allFiles],
-    });
-
-    return await _readPsbtFileIntoBase64(res.uri);
-  } catch (err) {
-    if (!isCancel(err)) {
-      presentAlert({ message: loc.send.details_no_signed_tx });
-    }
-  }
-
-  return false;
-};
-
-const _readPsbtFileIntoBase64 = async function (uri: string): Promise<string> {
-  const base64 = await RNFS.readFile(uri, 'base64');
-  const stringData = uint8ArrayToString(base64ToUint8Array(base64)); // decode from base64
-  if (stringData.startsWith('psbt')) {
-    // file was binary, but outer code expects base64 psbt, so we return base64 we got from rn-fs;
-    // most likely produced by Electrum-desktop
-    return base64;
-  } else {
-    // file was a text file, having base64 psbt in there. so we basically have double base64encoded string
-    // thats why we are returning string that was decoded once;
-    // most likely produced by ColdCard
-    return stringData;
   }
 };
 
@@ -160,12 +124,6 @@ export const showFilePickerAndReadFile = async function (): Promise<{ data: stri
 
     const fileCopyUri = decodeURI(localCopy.localUri);
 
-    if (localCopy.localUri.toLowerCase().endsWith('.psbt')) {
-      // this is either binary file from ElectrumDesktop OR string file with base64 string in there
-      const file = await _readPsbtFileIntoBase64(fileCopyUri);
-      return { data: file, uri: fileCopyUri };
-    }
-
     if (localCopy.localUri.endsWith('.png') || localCopy.localUri.endsWith('.jpg') || localCopy.localUri.endsWith('.jpeg')) {
       return await handleImageFile(fileCopyUri);
     }
@@ -195,43 +153,4 @@ const handleImageFile = async (fileCopyUri: string): Promise<{ data: string | fa
     return { data: result, uri: fileCopyUri };
   }
   throw new Error(loc.send.qr_error_no_qrcode);
-};
-
-export const readFileOutsideSandbox = (filePath: string) => {
-  if (Platform.OS === 'ios') {
-    return readFile(filePath);
-  } else if (Platform.OS === 'android') {
-    return RNFS.readFile(filePath);
-  } else {
-    presentAlert({ message: 'Not implemented for this platform' });
-    throw new Error('Not implemented for this platform');
-  }
-};
-
-export const openSignedTransactionRaw: () => Promise<string> = async () => {
-  try {
-    const [res] = await pick({
-      type: [types.allFiles],
-    });
-    const file = await RNFS.readFile(res.uri);
-    if (file) {
-      return file;
-    } else {
-      throw new Error('Could not read file');
-    }
-  } catch (err) {
-    if (!isCancel(err)) {
-      presentAlert({ message: loc.send.details_no_signed_tx });
-    }
-
-    return '';
-  }
-};
-
-export const pickTransaction = async () => {
-  const [res] = await pick({
-    type: [types.allFiles],
-  });
-
-  return res;
 };

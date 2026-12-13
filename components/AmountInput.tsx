@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Clipboard from '@react-native-clipboard/clipboard';
 import {
   Text,
   Image,
@@ -14,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import Badge from './Badge';
+import presentAlert from './Alert';
 import Icon from './Icon';
 import BigNumber from 'bignumber.js';
 import dayjs from 'dayjs';
@@ -27,22 +27,10 @@ import {
   satoshiToXNA,
   updateExchangeRate,
 } from '../blue_modules/currency';
-import triggerHapticFeedback, { HapticFeedbackTypes } from '../blue_modules/hapticFeedback';
 import { BlueText } from '../BlueComponents';
-import confirm from '../helpers/confirm';
 import loc, { formatBalancePlain, formatBalanceWithoutSuffix, removeTrailingZeros } from '../loc';
 import { XnaUnit } from '../models/xnaUnits';
 import { useTheme } from './themes';
-
-export const conversionCache: { [key: string]: string } = {};
-
-export const getCachedSatoshis = (amount: string): string | undefined => {
-  return conversionCache[amount + XnaUnit.LOCAL_CURRENCY];
-};
-
-export const setCachedSatoshis = (amount: string, sats: string): void => {
-  conversionCache[amount + XnaUnit.LOCAL_CURRENCY] = sats;
-};
 
 type AmountInputProps = Omit<TextInputProps, 'onChangeText' | 'value'> & {
   /**
@@ -59,12 +47,12 @@ type AmountInputProps = Omit<TextInputProps, 'onChangeText' | 'value'> & {
    */
   amount?: string;
   /**
-   * The current unit of the amount (BTC, SATS, LOCAL_CURRENCY)
+   * The current unit of the amount (XNA, SATS, LOCAL_CURRENCY)
    */
   unit: XnaUnit;
   /**
    * Callback that returns currently typed amount in current denomination
-   * e.g. 0.001 or 10000 or $9.34 (btc, sat, fiat)
+   * e.g. 0.001 or 10000 or $9.34 (xna, sat, fiat)
    */
   onChangeText: (text: string) => void;
   /**
@@ -72,49 +60,32 @@ type AmountInputProps = Omit<TextInputProps, 'onChangeText' | 'value'> & {
    * Returns a XnaUnit value
    */
   onAmountUnitChange: (unit: XnaUnit) => void;
-  /**
-   * Estimated sendable amount in satoshis when MAX is selected.
-   * Displayed below the MAX label. Pass null to hide.
-   */
-  maxSendableAmount?: bigint | null;
-  /**
-   * When true, shows ≈ prefix for maxSendableAmount (indicates estimate).
-   */
-  isMaxAmountEstimate?: boolean;
+  /** Preserve exact XNA only while the generated fiat text is unedited. */
+  fiatXna?: string;
+  onFiatConversion?: (xna: string) => void;
 };
 
 export const AmountInput: React.FC<AmountInputProps> = props => {
   const textInputRef = useRef<TextInput>(null);
   const { colors } = useTheme();
-  const amount = props.amount || '0'; // internally amount is aways a string with a correct number
   const {
+    amount: input,
     onChangeText,
     unit,
     onAmountUnitChange,
     disabled = false,
     isLoading = false,
-    maxSendableAmount,
-    isMaxAmountEstimate,
+    fiatXna,
+    onFiatConversion,
     ...otherProps
   } = props;
+  const amount = input || '0';
   const [isRateBeingUpdatedLocal, setIsRateBeingUpdatedLocal] = useState(false);
   const [outdatedRefreshRate, setOutdatedRefreshRate] = useState<CurrencyRate | undefined>();
 
-  const maxLength = useMemo(() => {
-    switch (unit) {
-      case XnaUnit.XNA:
-        return 20;
-      case XnaUnit.SATS:
-        return 19;
-      default:
-        return 19;
-    }
-  }, [unit]);
+  const maxLength = unit === XnaUnit.XNA ? 20 : 19;
 
   const secondaryDisplayCurrency = useMemo(() => {
-    if (amount === XnaUnit.MAX) {
-      return '';
-    }
     switch (unit) {
       case XnaUnit.XNA: {
         const sat = new BigNumber(amount || '0').multipliedBy(100000000).integerValue(BigNumber.ROUND_DOWN).toFixed();
@@ -123,19 +94,15 @@ export const AmountInput: React.FC<AmountInputProps> = props => {
       case XnaUnit.SATS:
         return formatBalanceWithoutSuffix(amount || '0', XnaUnit.LOCAL_CURRENCY, false);
       case XnaUnit.LOCAL_CURRENCY: {
-        let res: string = '';
-        if (conversionCache[amount + XnaUnit.LOCAL_CURRENCY]) {
-          // cache hit! we reuse old value that supposedly doesn't have rounding errors
-          const sats = conversionCache[amount + XnaUnit.LOCAL_CURRENCY];
-          res = satoshiToXNA(sats);
-        } else {
-          res = fiatToXNA(amount || '0');
+        try {
+          const xna = fiatXna ?? fiatToXNA(amount);
+          return `${removeTrailingZeros(xna)} ${loc.units[XnaUnit.XNA]}`;
+        } catch {
+          return '...';
         }
-        res = removeTrailingZeros(res);
-        return `${res} ${loc.units[XnaUnit.XNA]}`;
       }
     }
-  }, [amount, unit]);
+  }, [amount, unit, fiatXna]);
 
   useEffect(() => {
     (async () => {
@@ -148,6 +115,7 @@ export const AmountInput: React.FC<AmountInputProps> = props => {
   }, []);
 
   const updateRate = useCallback(async () => {
+    setIsRateBeingUpdatedLocal(true);
     try {
       await updateExchangeRate();
     } finally {
@@ -162,52 +130,36 @@ export const AmountInput: React.FC<AmountInputProps> = props => {
   }, []);
 
   const changeAmountUnit = useCallback(() => {
-    let previousUnit = unit;
-    let newUnit;
-    // cycle through units BTC -> SAT -> LOCAL_CURRENCY -> BTC
-    if (previousUnit === XnaUnit.XNA) {
-      newUnit = XnaUnit.SATS;
-    } else if (previousUnit === XnaUnit.SATS) {
-      newUnit = XnaUnit.LOCAL_CURRENCY;
-    } else if (previousUnit === XnaUnit.LOCAL_CURRENCY) {
-      newUnit = XnaUnit.XNA;
+    if (unit === XnaUnit.XNA) {
+      const sats = new BigNumber(amount).multipliedBy(100000000);
+      if (!sats.isInteger()) {
+        presentAlert({ title: loc.errors.error, message: loc.send.details_amount_field_is_not_valid });
+        return;
+      }
+      onChangeText(sats.toFixed());
+      onAmountUnitChange(XnaUnit.SATS);
+    } else if (unit === XnaUnit.SATS) {
+      const fiat = formatBalancePlain(amount, XnaUnit.LOCAL_CURRENCY);
+      if (fiat === '...') {
+        onChangeText(satoshiToXNA(amount));
+        onAmountUnitChange(XnaUnit.XNA);
+        return;
+      }
+      onChangeText(fiat);
+      onFiatConversion?.(satoshiToXNA(amount));
+      onAmountUnitChange(XnaUnit.LOCAL_CURRENCY);
     } else {
-      newUnit = XnaUnit.XNA;
-      previousUnit = XnaUnit.SATS;
+      let xna: string;
+      try {
+        xna = fiatXna ?? fiatToXNA(amount);
+      } catch {
+        presentAlert({ title: loc.errors.error, message: loc.send.details_amount_field_is_not_valid });
+        return;
+      }
+      onChangeText(removeTrailingZeros(xna));
+      onAmountUnitChange(XnaUnit.XNA);
     }
-
-    /**
-     * here we must recalculate old amont value (which was denominated in `previousUnit`) to new denomination `newUnit`
-     * and fill this value in input box, so user can switch between, for example, 0.001 BTC <=> 100000 sats
-     */
-    const log = `${amount}(${previousUnit}) ->`;
-    let sats: string = '0';
-    switch (previousUnit) {
-      case XnaUnit.XNA:
-        sats = new BigNumber(amount).multipliedBy(100000000).integerValue(BigNumber.ROUND_DOWN).toFixed();
-        break;
-      case XnaUnit.SATS:
-        sats = amount;
-        break;
-      case XnaUnit.LOCAL_CURRENCY:
-        sats = new BigNumber(fiatToXNA(amount || '0')).multipliedBy(100000000).integerValue(BigNumber.ROUND_DOWN).toFixed();
-        break;
-    }
-    if (previousUnit === XnaUnit.LOCAL_CURRENCY && conversionCache[amount + previousUnit]) {
-      // cache hit! we reuse old value that supposedly doesnt have rounding errors
-      sats = conversionCache[amount + previousUnit];
-    }
-
-    const newInputValue = formatBalancePlain(sats, newUnit, false);
-    console.log(`${log} ${sats}(sats) -> ${newInputValue}(${newUnit})`);
-
-    if (newUnit === XnaUnit.LOCAL_CURRENCY && previousUnit === XnaUnit.SATS) {
-      // we cache conversion, so when we will need reverse conversion there wont be a rounding error
-      conversionCache[newInputValue + newUnit] = amount;
-    }
-    onChangeText(newInputValue);
-    onAmountUnitChange(newUnit);
-  }, [amount, onChangeText, onAmountUnitChange, unit]);
+  }, [amount, onChangeText, onAmountUnitChange, unit, fiatXna, onFiatConversion]);
 
   const handleTextInputOnPress = useCallback(() => {
     textInputRef?.current?.focus();
@@ -215,58 +167,14 @@ export const AmountInput: React.FC<AmountInputProps> = props => {
 
   const handleChangeText = useCallback(
     (text: string) => {
-      text = text.trim();
-      if (unit !== XnaUnit.LOCAL_CURRENCY) {
-        text = text.replace(',', '.');
-        const split = text.split('.');
-        if (split.length >= 2) {
-          text = `${split[0].replace(/^0+(?=\d)/, '') || '0'}.${split[1]}`;
-        } else {
-          text = `${split[0].replace(/^0+(?=\d)/, '') || '0'}`;
-        }
-
-        text = unit === XnaUnit.XNA ? text.replace(/[^0-9.]/g, '') : text.replace(/[^0-9]/g, '');
-      } else {
-        text = text.replace(/,/gi, '.');
-        if (text.split('.').length > 2) {
-          // too many dots. stupid code to remove all but first dot:
-          let rez = '';
-          let first = true;
-          for (const part of text.split('.')) {
-            rez += part;
-            if (first) {
-              rez += '.';
-              first = false;
-            }
-          }
-          text = rez;
-        }
-        if (text.startsWith('0') && !(text.includes('.') || text.includes(','))) {
-          text = text.replace(/^(0+)/g, '');
-        }
-        text = text.replace(/[^\d.,-]/g, ''); // remove all but numbers, dots & commas
-        text = text.replace(/(\..*)\./g, '$1');
-      }
-      if (text.startsWith('.')) {
-        text = '0' + text;
-      }
-      onChangeText(text);
+      const normalized = text.trim().replace(',', '.');
+      const pattern = unit === XnaUnit.SATS ? /^\d*$/ : /^\d*(?:\.\d*)?$/;
+      if (!pattern.test(normalized)) return;
+      // Do not turn a paste like "1.5" sats into 15 sats.
+      onChangeText(normalized.replace(/^0+(?=\d)/, '').replace(/^\./, '0.'));
     },
     [onChangeText, unit],
   );
-
-  const resetAmount = useCallback(async () => {
-    if (await confirm(loc.send.reset_amount, loc.send.reset_amount_confirm)) {
-      onChangeText('0');
-    }
-  }, [onChangeText]);
-
-  const copyMaxEstimate = useCallback(() => {
-    if (maxSendableAmount == null) return;
-    const btcValue = removeTrailingZeros(new BigNumber(String(maxSendableAmount)).dividedBy(100000000).toFixed(8));
-    Clipboard.setString(btcValue);
-    triggerHapticFeedback(HapticFeedbackTypes.Selection);
-  }, [maxSendableAmount]);
 
   const handleSelectionChange = useCallback(
     (event: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
@@ -279,7 +187,7 @@ export const AmountInput: React.FC<AmountInputProps> = props => {
   );
 
   const stylesHook = StyleSheet.create({
-    center: { padding: amount === XnaUnit.MAX ? 0 : 15 },
+    center: { padding: 15 },
     localCurrency: { color: disabled ? colors.buttonDisabledTextColor : colors.alternativeTextColor2 },
     input: { color: disabled ? colors.buttonDisabledTextColor : colors.alternativeTextColor2, fontSize: amount.length > 10 ? 20 : 36 },
     cryptoCurrency: { color: disabled ? colors.buttonDisabledTextColor : colors.alternativeTextColor2 },
@@ -291,38 +199,24 @@ export const AmountInput: React.FC<AmountInputProps> = props => {
         {!disabled && <View style={[styles.center, stylesHook.center]} />}
         <View style={styles.flex}>
           <View style={styles.container}>
-            {unit === XnaUnit.LOCAL_CURRENCY && amount !== XnaUnit.MAX && (
+            {unit === XnaUnit.LOCAL_CURRENCY && (
               <Text style={[styles.localCurrency, stylesHook.localCurrency]}>{getCurrencySymbol() + ' '}</Text>
             )}
-            {amount !== XnaUnit.MAX ? (
-              <TextInput
-                onSelectionChange={handleSelectionChange}
-                testID="BitcoinAmountInput"
-                keyboardType="numeric"
-                onChangeText={handleChangeText}
-                placeholder="0"
-                maxLength={maxLength}
-                ref={textInputRef}
-                editable={!isLoading && !disabled}
-                value={amount === XnaUnit.MAX ? loc.units.MAX : !new BigNumber(amount || '0').isNegative() ? String(amount) : undefined}
-                placeholderTextColor={disabled ? colors.buttonDisabledTextColor : colors.alternativeTextColor2}
-                style={[styles.input, stylesHook.input]}
-                {...otherProps}
-              />
-            ) : (
-              <Pressable onPress={resetAmount} style={styles.maxPressable}>
-                <Text style={[styles.input, stylesHook.input]}>{XnaUnit.MAX}</Text>
-                {maxSendableAmount != null && (
-                  <Text style={[styles.maxEstimate, stylesHook.localCurrency]} onLongPress={copyMaxEstimate}>
-                    {(isMaxAmountEstimate ? '≈ ' : '') +
-                      removeTrailingZeros(new BigNumber(String(maxSendableAmount)).dividedBy(100000000).toFixed(8)) +
-                      ' ' +
-                      loc.units[XnaUnit.XNA]}
-                  </Text>
-                )}
-              </Pressable>
-            )}
-            {unit !== XnaUnit.LOCAL_CURRENCY && amount !== XnaUnit.MAX && (
+            <TextInput
+              onSelectionChange={handleSelectionChange}
+              testID="XnaAmountInput"
+              keyboardType="numeric"
+              onChangeText={handleChangeText}
+              placeholder="0"
+              maxLength={maxLength}
+              ref={textInputRef}
+              editable={!isLoading && !disabled}
+              value={amount}
+              placeholderTextColor={disabled ? colors.buttonDisabledTextColor : colors.alternativeTextColor2}
+              style={[styles.input, stylesHook.input]}
+              {...otherProps}
+            />
+            {unit !== XnaUnit.LOCAL_CURRENCY && (
               <Text style={[styles.cryptoCurrency, stylesHook.cryptoCurrency]}>{' ' + loc.units[unit]}</Text>
             )}
           </View>
@@ -332,7 +226,7 @@ export const AmountInput: React.FC<AmountInputProps> = props => {
             </Text>
           </View>
         </View>
-        {!disabled && amount !== XnaUnit.MAX && (
+        {!disabled && (
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel={loc._.change_input_currency}
@@ -429,14 +323,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#9BA0A9',
     fontWeight: '600',
-  },
-  maxEstimate: {
-    fontSize: 16,
-    textAlign: 'center',
-    marginTop: 4,
-  },
-  maxPressable: {
-    alignItems: 'center',
   },
   changeAmountUnit: {
     alignSelf: 'center',

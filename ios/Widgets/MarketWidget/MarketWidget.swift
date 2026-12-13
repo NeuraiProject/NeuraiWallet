@@ -13,15 +13,15 @@ struct MarketWidgetProvider: TimelineProvider {
     static var lastSuccessfulEntry: MarketWidgetEntry?
 
     func placeholder(in context: Context) -> MarketWidgetEntry {
-        return MarketWidgetEntry(date: Date(), marketData: MarketData(nextBlock: "26", sats: "9 134", price: "$10 000", rate: 10000))
+        return MarketWidgetEntry(date: Date(), marketData: MarketData(sats: "9 134", price: "$10 000", rate: 10000))
     }
 
     func getSnapshot(in context: Context, completion: @escaping (MarketWidgetEntry) -> ()) {
         let entry: MarketWidgetEntry
         if context.isPreview {
-            entry = MarketWidgetEntry(date: Date(), marketData: MarketData(nextBlock: "26", sats: "9 134", price: "$10 000", rate: 10000))
+            entry = MarketWidgetEntry(date: Date(), marketData: MarketData(sats: "9 134", price: "$10 000", rate: 10000))
         } else {
-            entry = MarketWidgetEntry(date: Date(), marketData: MarketData(nextBlock: "...", sats: "...", price: "...", rate: 0))
+            entry = MarketWidgetEntry(date: Date(), marketData: MarketData(sats: "...", price: "...", rate: 0))
         }
         completion(entry)
     }
@@ -30,7 +30,7 @@ struct MarketWidgetProvider: TimelineProvider {
         let currentDate = Date()
         var entries: [MarketWidgetEntry] = []
 
-        let marketDataEntry = MarketWidgetEntry(date: currentDate, marketData: MarketData(nextBlock: "...", sats: "...", price: "...", rate: 0))
+        let marketDataEntry = MarketWidgetEntry(date: currentDate, marketData: MarketData(sats: "...", price: "...", rate: 0))
         entries.append(marketDataEntry) // Initial placeholder entry
 
         let userPreferredCurrency = Currency.getUserPreferredCurrency()
@@ -62,7 +62,7 @@ struct MarketWidgetProvider: TimelineProvider {
                         }
                     } else {
                         print("Failed to fetch market data after \(retries) attempts.")
-                        let fallbackData = MarketData(nextBlock: "...", sats: "...", price: "...", rate: 0)
+                        let fallbackData = MarketData(sats: "...", price: "...", rate: 0)
                         completion(fallbackData)
                     }
                 }
@@ -106,7 +106,7 @@ struct MarketWidget: Widget {
 
 struct MarketWidget_Previews: PreviewProvider {
     static var previews: some View {
-        MarketWidgetEntryView(entry: MarketWidgetEntry(date: Date(), marketData: MarketData(nextBlock: "26", sats: "9,134", price: "$10,000", rate: 0)))
+        MarketWidgetEntryView(entry: MarketWidgetEntry(date: Date(), marketData: MarketData(sats: "9,134", price: "$10,000", rate: 0)))
             .previewContext(WidgetPreviewContext(family: .systemSmall))
     }
 }

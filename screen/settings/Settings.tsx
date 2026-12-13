@@ -203,7 +203,7 @@ const Settings: React.FC = () => {
   return (
     <View style={[styles.root, { backgroundColor: p.ground }]} testID="SettingsRoot">
       <SettingsScreenHeader title={loc.settings.header} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
+      <ScrollView testID="SettingsScroll" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
         <SettingsCard style={styles.brandCard}>
           <View style={styles.brandRow}>
             <Image source={NEURAI_LOGO} style={styles.logo} resizeMode="contain" accessibilityIgnoresInvertColors />

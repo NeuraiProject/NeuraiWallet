@@ -15,6 +15,7 @@ import {
   getDepinWssOverride,
   getIncompatibleDepinServer,
   getWssUrlOverride,
+  getElectrumUrlOverride,
   isAllowedDepinServerUrl,
   loadDepinRpcOverrides,
   NeuraiNetwork,
@@ -34,6 +35,7 @@ const DepinRpcEdit: React.FC = () => {
   const p = useSettingsPalette();
   const navigation = useExtendedNavigation();
   const network: NeuraiNetwork = useRoute<RouteProps>().params?.network ?? 'mainnet';
+  const electrum = getElectrumUrlOverride(network);
   const walletUrl = getWssUrlOverride(network) ?? CHAIN_PARAMS[chainFor(network, 'legacy')].defaultWssUrl;
 
   // A saved server the current policy refuses is still the user's choice: shown
@@ -104,7 +106,7 @@ const DepinRpcEdit: React.FC = () => {
             <ConnectOption
               icon="account-balance-wallet"
               title={loc.depin.server_wallet}
-              detail={walletUrl}
+              detail={electrum ? loc.depin.server_electrum : walletUrl}
               selected={choice === 'wallet'}
               onPress={() => setChoice('wallet')}
               testID="DepinServerWallet"

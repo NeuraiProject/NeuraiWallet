@@ -11,30 +11,10 @@
     "ok": "Kulungile",
     "storage_is_encrypted": "Indawo yakho yokugcina inoguqulelo oluntsonkothileyo. Igama lokugqitha liyafuneka ukuyisusa ngokuntsonkotha.",
     "yes": "Ewe",
-    "no": "Hayi",
-    "seed": "Imbewu",
-    "success": "Imphumelelo",
-    "wallet_key": "Isitshixo sesipaji",
     "close": "Kufutshane",
     "change_input_currency": "Guqula imali yokufaka",
     "refresh": "Hlaziya",
-    "enter_amount": "Faka imali",
-    "qr_custom_input_button": "Cofa amaxesha ali-10 ukufaka igalelo lesiqhelo"
-  },
-  "azteco": {
-    "codeIs": "Ikhowudi yakho yevawutsha ithi",
-    "errorBeforeRefeem": "Ngaphambi kokuba uhlawule, kufuneka uqale wongeze i-wallet ye-Bitcoin.",
-    "success": "Iphumelele"
-  },
-  "entropy": {
-    "save": "ndoloza"
-  },
-  "lnd": {
-    "expired": "Iphelewe lixesha",
-    "refill": "Gcwalisa",
-    "refill_lnd_balance": "Gcwalisa ingxowa yakho yemali",
-    "sameWalletAsInvoiceError": ": Awukwazi ukuhlawula i-invoyisi kunye ngengxowa oyisebenzisile ukudala leyo invoyisi.",
-    "title": "lawula imali"
+    "enter_amount": "Faka imali"
   },
   "receive": {
     "details_create": "Yenza",
@@ -44,42 +24,27 @@
   },
   "send": {
     "broadcastButton": "Sasazwa",
-    "confirm_header": "Qiniseka",
-    "confirm_sendNow": "Thumela ngoku",
     "create_amount": "Isixa",
-    "create_broadcast": "Sasazwa",
     "create_details": "Iinkcukacha",
     "create_fee": "Ntlawulo",
-    "create_this_is_hex": "Le yi ntengo hex, ityikityiwe ilungele ukukhutshelwa kumnatha.",
-    "create_to": "Iya ku",
-    "create_tx_size": "TX ubungakanani",
     "details_address": "idilesi",
     "details_address_field_is_not_valid": "Intsimi yeedilesi ayivumelekanga",
     "details_amount_field_is_not_valid": "intsimi yexabiso ayivumelekanga",
-    "details_create": "Yenza",
-    "details_fee_field_is_not_valid": "Intsimi yentlawulo ayivumelekanga ",
     "details_note_placeholder": "inqaku kumntu",
     "details_scan": "Ukutshekisha",
-    "details_total_exceeds_balance": "Imali yokuthumela idlula imali ekhoyo.",
-    "header": "Thumela",
-    "input_done": "Kwenzekile",
-    "success_done": "Kwenzekile"
+    "header": "Thumela"
   },
   "settings": {
     "about": "Malunga",
     "currency": "Lwemali",
     "header": "Izicwangciso",
     "language": "Ulwimi",
-    "lightning_settings": "Izixhobo zokukhanyisa",
     "password": "Inombolo yokuvula",
     "save": "ndoloza"
   },
   "transactions": {
-    "cpfp_create": "Yakha",
     "details_copy": "Ikopi",
-    "details_title": "Ngeniswa",
-    "list_title": "ngeniswa",
-    "transaction": "Ngeniswa"
+    "details_title": "Ngeniswa"
   },
   "wallets": {
     "add_create": "Yakha",
@@ -87,19 +52,15 @@
     "add_title": "yongeza ingxowa",
     "add_wallet_name": "igama lengxowa",
     "add_wallet_type": "uhlobo",
-    "details_address": "Ikheli",
     "details_are_you_sure": "Ingaba uqinisekile?",
     "details_delete": "Cima",
     "details_export_backup": "Ukuthumela ngaphandle / yokugcina",
     "details_show_xpub": "Bonise ingxowa XPUB",
     "details_title": "Ingxowa",
-    "wallets": "Ingxowa",
-    "details_type": "Uhlobo",
     "details_yes_delete": "Ewe, yisuse",
     "export_title": "ukuthunyelwa kweebhanki ",
     "import_do_import": "Ngeniswe",
     "import_error": "Ayiphumelelanga ukungenisa. Nceda, uqiniseka ukuba idata ehlinzekiweyo iyasebenza.",
-    "import_scan_qr": "okanye ukukhangela iQR code?",
     "import_success": "Iphumelele",
     "import_title": "ukungenisa",
     "list_create_a_wallet": "Yenza ingxowa",
@@ -110,17 +71,7 @@
     "xpub_copiedToClipboard": "Ikopishwe kwi-clipboard",
     "xpub_title": "ingxowa XPUB"
   },
-  "multisig": {
-    "confirm": "Qiniseka",
-    "header": "Thumela",
-    "create": "Yakha",
-    "ms_help_title5": "Enable advanced mode"
-  },
-  "cc": {
-    "sort_label": "Igama"
-  },
   "addresses": {
-    "sign_placeholder_address": "idilesi",
     "type_receive": "Fumana",
     "transactions": "ngeniswa"
   }

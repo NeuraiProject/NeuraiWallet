@@ -1,11 +1,4 @@
-// Recognition of the URIs the wallet accepts.
-//
-// The scanner hands us whatever the camera read, so this is the first place a
-// hostile string reaches: a Neurai Connect pairing must be validated here, and
-// anything that is not ours must fall through to the legacy matcher untouched
-// rather than being half-interpreted.
-
-import NeuraiUriMatch, { connectUriFrom, isConnectUri, isLegacyScheme, parseNeuraiPaymentUri } from '../../class/neurai-uri-match';
+import NeuraiUriMatch, { connectUriFrom, isConnectUri, encodeNeuraiPaymentUri, parseNeuraiPaymentUri } from '../../class/neurai-uri-match';
 
 const TOPIC = '118be38d7e608d90657282564ea1f4eb96d9dc5f23a902039a4d7eec2fc1c610';
 const SYM_KEY = '2efa6e27dbf465a5f77ced7794fb0ca9d3aca9d761afb7ce6e28c801d7dec012';
@@ -71,11 +64,39 @@ describe('xna: payment requests', () => {
   });
 });
 
-describe('inherited Bitcoin-era links', () => {
-  it('still recognises them, so existing links keep opening the app', () => {
-    expect(isLegacyScheme('bitcoin:1abc')).toBe(true);
-    expect(isLegacyScheme('bluewallet:bitcoin:1abc')).toBe(true);
-    expect(isLegacyScheme('xna:NX7s')).toBe(false);
+describe('payment links and widgets', () => {
+  it('encodes requests without changing the address or losing precision', () => {
+    const payment = { address: 'NX7s', amount: '100000000.00000001', label: 'Café & té', message: 'A=B?' };
+    const uri = encodeNeuraiPaymentUri(payment);
+    expect(uri).toBe('xna:NX7s?amount=100000000.00000001&label=Caf%C3%A9%20%26%20t%C3%A9&message=A%3DB%3F');
+    expect(parseNeuraiPaymentUri(uri)).toEqual(payment);
+    expect(encodeNeuraiPaymentUri({ address: 'NX7s', label: '  ', amount: '0.00' })).toBe('xna:NX7s');
+    expect(encodeNeuraiPaymentUri({ address: 'tnsp1test' })).toBe('xna:tnsp1test');
+    expect(encodeNeuraiPaymentUri({ address: 'NX7s', label: 'Shop' })).toBe('xna:NX7s?label=Shop');
+    expect(parseNeuraiPaymentUri('xna:NX7s?label=%ZZ')).toBeUndefined();
+  });
+
+  it.each(['bitcoin:1abc', 'lightning:lnbc1', 'bluewallet:bitcoin:1abc', 'blue:1abc'])('ignores %s', url => {
+    const route = jest.fn();
+    const onPayment = jest.fn();
+    NeuraiUriMatch.navigationRouteFor({ url }, route, { receiveWalletID: 'first', onPayment });
+    expect(route).not.toHaveBeenCalled();
+    expect(onPayment).not.toHaveBeenCalled();
+  });
+
+  it.each(['neuraiwallet', 'bluewallet'])('supports the %s receive widget only with a wallet', scheme => {
+    const route = jest.fn();
+    const event = { url: `${scheme}://widget?action=openReceive` };
+    NeuraiUriMatch.navigationRouteFor(event, route);
+    expect(route).not.toHaveBeenCalled();
+    NeuraiUriMatch.navigationRouteFor(event, route, { receiveWalletID: 'first' });
+    expect(route).toHaveBeenCalledWith(['DetailViewStackScreensStack', { screen: 'ReceiveDetails', params: { walletID: 'first' } }]);
+  });
+
+  it.each(['neuraiwallet', 'bluewallet'])('opens a blank Neurai payment from the %s send widget', scheme => {
+    const onPayment = jest.fn();
+    NeuraiUriMatch.navigationRouteFor({ url: `${scheme}://widget?action=openSend` }, jest.fn(), { onPayment });
+    expect(onPayment).toHaveBeenCalledWith({ address: '' });
   });
 
   it('routes a payment request to the handler the caller supplies', () => {
@@ -84,7 +105,6 @@ describe('inherited Bitcoin-era links', () => {
     NeuraiUriMatch.navigationRouteFor(
       { url: 'xna:NX7syqGJzweY57vW2K1D9G3kn8DXSq9Azc?amount=2.5' },
       (route: unknown[]) => routes.push(route),
-      undefined,
       { onPayment: payment => payments.push(payment) },
     );
     expect(payments).toEqual([{ address: 'NX7syqGJzweY57vW2K1D9G3kn8DXSq9Azc', amount: '2.5' }]);
@@ -99,7 +119,7 @@ describe('inherited Bitcoin-era links', () => {
     const routes: unknown[][] = [];
     const payments: unknown[] = [];
     const route = (url: string) =>
-      NeuraiUriMatch.navigationRouteFor({ url }, (r: unknown[]) => routes.push(r), undefined, { onPayment: p => payments.push(p) });
+      NeuraiUriMatch.navigationRouteFor({ url }, (r: unknown[]) => routes.push(r), { onPayment: p => payments.push(p) });
 
     expect(() => route('xna:')).toThrow(/not valid/);
     expect(() => route('xna:?amount=1')).toThrow(/not valid/);
@@ -107,10 +127,8 @@ describe('inherited Bitcoin-era links', () => {
     expect(payments).toEqual([]);
   });
 
-  it('hands anything that is not ours to the legacy matcher', () => {
+  it('ignores unrelated text', () => {
     const routes: unknown[][] = [];
-    // A bare string the legacy matcher does not understand either: nothing is routed,
-    // and nothing throws.
     expect(() => NeuraiUriMatch.navigationRouteFor({ url: 'hello world' }, (route: unknown[]) => routes.push(route))).not.toThrow();
     expect(routes).toEqual([]);
   });

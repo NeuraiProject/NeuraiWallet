@@ -17,7 +17,7 @@ enum PriceIntentError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .fetchFailed:
-            return "Failed to fetch Bitcoin price data"
+            return "Failed to fetch Neurai price data"
         case .invalidData:
             return "Received invalid price data"
         case .networkUnavailable:
@@ -41,7 +41,7 @@ struct PriceIntent: AppIntent {
     // MARK: - Intent Metadata
     
     static var title: LocalizedStringResource = "Market Rate"
-    static var description = IntentDescription("View the current Bitcoin market rate in your preferred currency.")
+    static var description = IntentDescription("View the current Neurai market rate in your preferred currency.")
     static var openAppWhenRun: Bool { false }
 
     // MARK: - Parameters
@@ -67,7 +67,7 @@ struct PriceIntent: AppIntent {
             
             return .result(
                 value: priceData.rate,
-                dialog: "Current Bitcoin Market Rate",
+                dialog: "Current Neurai Market Rate",
                 view: successView
             )
         } catch {
@@ -80,7 +80,7 @@ struct PriceIntent: AppIntent {
             
             return .result(
                 value: 0.0,
-                dialog: "Failed to retrieve the Bitcoin market rate.",
+                dialog: "Failed to retrieve the Neurai market rate.",
                 view: errorView
             )
         }
@@ -138,7 +138,8 @@ struct PriceIntent: AppIntent {
             formattedPrice: formattedPrice,
             currencyCode: currency.rawValue,
             dataSource: currency.source
-        )    }
+        )
+    }
 
     // MARK: - Formatting Methods
 
@@ -160,13 +161,8 @@ struct PriceIntent: AppIntent {
         formatter.locale = Locale.current
         formatter.currencyCode = currencyCode
 
-        if price >= 1000 {
-            formatter.maximumFractionDigits = 0
-            formatter.minimumFractionDigits = 0
-        } else {
-            formatter.maximumFractionDigits = 2
-            formatter.minimumFractionDigits = 2
-        }
+        formatter.maximumFractionDigits = 8
+        formatter.minimumFractionDigits = 2
 
         return formatter.string(from: NSNumber(value: price)) ?? "\(price)"
     }

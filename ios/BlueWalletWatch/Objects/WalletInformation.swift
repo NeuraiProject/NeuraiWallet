@@ -14,7 +14,6 @@ class WalletInformation: NSObject {
   @IBOutlet private weak var walletNameLabel: WKInterfaceLabel!
   @IBOutlet private weak var walletGroup: WKInterfaceGroup!
   static let identifier: String = "WalletInformation"
-  let type: Wallet? = nil
   
   var name: String = "" {
     willSet {
@@ -37,6 +36,6 @@ extension WalletInformation {
   func configure(with wallet: Wallet) {
     walletBalanceLabel.setHidden(wallet.hideBalance)
     name = wallet.label
-    balance = wallet.hideBalance ? "" : wallet.balance
+    balance = wallet.hideBalance ? "" : wallet.formattedBalance
   }
 }

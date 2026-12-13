@@ -12,7 +12,7 @@ import React, { useCallback, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 
-import { createDefaultBackend, NeuraiNetwork } from '../../blue_modules/neurai';
+import { createDefaultBackend, loadOverrides, NeuraiNetwork } from '../../blue_modules/neurai';
 import presentAlert, { AlertType } from '../../components/Alert';
 import { ConnectFooter, ConnectInfoRow } from '../../components/ConnectUI';
 import Icon, { MaterialIconName } from '../../components/Icon';
@@ -77,8 +77,9 @@ const Broadcast: React.FC = () => {
     setIsBroadcasting(true);
     setResultTxid(null);
     try {
+      await loadOverrides();
       const backend = createDefaultBackend(network, 'legacy');
-      const txid = await backend.broadcast(trimmed);
+      const txid = await backend.broadcast(trimmed).finally(() => backend.disconnect?.());
       setResultTxid(txid);
     } catch (err: any) {
       presentAlert({ message: err?.message ?? String(err) });

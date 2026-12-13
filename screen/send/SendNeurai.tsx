@@ -33,7 +33,7 @@ import {
 import { computeTxid } from '@neuraiproject/neurai-create-transaction';
 import { useNeuraiHwDevice } from '../../blue_modules/neurai-hw/useNeuraiHwDevice';
 import triggerHapticFeedback, { HapticFeedbackTypes } from '../../blue_modules/hapticFeedback';
-import { parseNeuraiPaymentUri, type NeuraiPaymentUri } from '../../class/neurai-uri-match';
+import { parseNeuraiPaymentUri } from '../../class/neurai-uri-match';
 import type { NeuraiBuildTransactionResult, NeuraiTransactionTarget, WalletCoin } from '../../class/wallets/abstract-neurai-wallet';
 import { isNeuraiWallet } from '../../class/wallets/is-neurai-wallet';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
@@ -354,14 +354,21 @@ const SendNeurai: React.FC = () => {
       // shared matcher in `class/neurai-uri-match.ts`; a string with no scheme
       // is taken as a bare address, as before.
       const trimmed = data.trim();
-      const parsed: NeuraiPaymentUri | undefined = trimmed.toLowerCase().startsWith('xna:')
-        ? parseNeuraiPaymentUri(trimmed)
-        : { address: trimmed };
-      if (parsed?.address) setAddress(parsed.address);
-      if (parsed?.amount) setAmount(parsed.amount);
-      resetDrafts();
+      if (!trimmed.toLowerCase().startsWith('xna:')) {
+        onChangeAddress(trimmed);
+        return;
+      }
+      const payment = parseNeuraiPaymentUri(trimmed);
+      if (!payment) {
+        onChangeAddress('');
+        presentAlert({ tone: 'error', message: loc.send.details_address_field_is_not_valid });
+        return;
+      }
+      onChangeAddress(payment.address);
+      // A new payment request replaces the previous amount, including Max.
+      onChangeAmount(payment.amount ?? '');
     },
-    [resetDrafts],
+    [onChangeAddress, onChangeAmount],
   );
 
   const openScanner = useCallback(() => {

@@ -4,13 +4,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 
-import * as AmountInput from '../../components/AmountInput';
+import { AmountInput } from '../../components/AmountInput';
 import { BlueSpacing20 } from '../../components/BlueSpacing';
 import Button from '../../components/Button';
 import { useTheme } from '../../components/themes';
 import loc from '../../loc';
 import { XnaUnit } from '../../models/xnaUnits';
-import DeeplinkSchemaMatch from '../../class/deeplink-schema-match';
+import { amountFromInput } from '../../blue_modules/neurai/amounts';
+import presentAlert from '../../components/Alert';
 import { satoshiToXNA, fiatToXNA } from '../../blue_modules/currency';
 import { ReceiveDetailsStackParamList } from '../../navigation/ReceiveDetailsStackParamList';
 
@@ -19,12 +20,17 @@ const ReceiveCustomAmountSheet = () => {
   const route = useRoute<RouteProp<ReceiveDetailsStackParamList, 'ReceiveCustomAmount'>>();
   const { colors } = useTheme();
 
-  const { address, currentLabel = '', currentAmount = '', currentUnit = XnaUnit.XNA, preferredUnit = XnaUnit.XNA } = route.params;
+  const { request } = route.params;
+  const [label, setLabel] = useState(request?.label ?? '');
+  const [amount, setAmount] = useState(request?.amount ?? '');
+  const [unit, setUnit] = useState<XnaUnit>(request?.unit ?? XnaUnit.XNA);
+  const [fiatXna, setFiatXna] = useState(request?.unit === XnaUnit.LOCAL_CURRENCY ? request.xna : undefined);
+  const latestLabel = useRef(label);
 
-  const [label, setLabel] = useState(currentLabel);
-  const [amount, setAmount] = useState(currentAmount);
-  const [unit, setUnit] = useState<XnaUnit>(currentUnit);
-  const latestLabel = useRef(currentLabel);
+  const handleAmountChange = useCallback((value: string) => {
+    setFiatXna(undefined);
+    setAmount(value);
+  }, []);
 
   const stylesHook = useMemo(
     () => ({
@@ -40,46 +46,6 @@ const ReceiveCustomAmountSheet = () => {
     [colors],
   );
 
-  const computeBip21 = useCallback(
-    (nextAmount: string, nextUnit: XnaUnit, nextLabel: string): string => {
-      const trimmedAmount = nextAmount.trim();
-      if (trimmedAmount.length === 0) {
-        return nextLabel ? DeeplinkSchemaMatch.bip21encode(address, { label: nextLabel }) : DeeplinkSchemaMatch.bip21encode(address);
-      }
-
-      let normalizedAmount: string | number = trimmedAmount;
-      const numericAmount = trimmedAmount;
-
-      switch (nextUnit) {
-        case XnaUnit.XNA:
-          break;
-        case XnaUnit.SATS:
-          normalizedAmount = satoshiToXNA(numericAmount);
-          break;
-        case XnaUnit.LOCAL_CURRENCY:
-          if (AmountInput.conversionCache[trimmedAmount + XnaUnit.LOCAL_CURRENCY]) {
-            normalizedAmount = satoshiToXNA(AmountInput.conversionCache[trimmedAmount + XnaUnit.LOCAL_CURRENCY]);
-          } else {
-            normalizedAmount = fiatToXNA(numericAmount);
-          }
-          break;
-        default:
-          break;
-      }
-
-      const options: { [key: string]: string } = {
-        amount: String(normalizedAmount),
-      };
-
-      if (nextLabel) {
-        options.label = nextLabel;
-      }
-
-      return DeeplinkSchemaMatch.bip21encode(address, options);
-    },
-    [address],
-  );
-
   const handleLabelChange = useCallback((value: string) => {
     latestLabel.current = value;
     setLabel(value);
@@ -90,41 +56,39 @@ const ReceiveCustomAmountSheet = () => {
   }, []);
 
   const handleSave = useCallback(() => {
-    const resolvedLabel = latestLabel.current ?? label;
-    const encoded = computeBip21(amount, unit, resolvedLabel);
-    navigation.popTo(
-      'ReceiveDetails',
-      {
-        customLabel: resolvedLabel,
-        customAmount: amount,
-        customUnit: unit,
-        bip21encoded: encoded,
-        isCustom: true,
-      },
-      { merge: true },
-    );
-  }, [amount, unit, label, computeBip21, navigation]);
+    const resolvedLabel = latestLabel.current.trim();
+    let xna: string | undefined;
+    try {
+      const value = amount.trim().replace(/\.$/, '');
+      if (value) {
+        const converted =
+          unit === XnaUnit.SATS ? satoshiToXNA(value) : unit === XnaUnit.LOCAL_CURRENCY ? (fiatXna ?? fiatToXNA(value)) : value;
+        const normalized = amountFromInput(converted, true);
+        if (normalized !== '0') xna = normalized;
+      }
+    } catch {
+      presentAlert({ title: loc.errors.error, message: loc.send.details_amount_field_is_not_valid });
+      return;
+    }
+    const next = resolvedLabel || xna ? { label: resolvedLabel, amount, unit, xna } : undefined;
+    navigation.popTo('ReceiveDetails', { request: next }, { merge: true });
+  }, [amount, unit, fiatXna, navigation]);
 
   const handleReset = useCallback(() => {
-    const fallbackUnit = preferredUnit || XnaUnit.XNA;
-    const encoded = DeeplinkSchemaMatch.bip21encode(address);
-    navigation.popTo(
-      'ReceiveDetails',
-      {
-        customLabel: '',
-        customAmount: '',
-        customUnit: fallbackUnit,
-        bip21encoded: encoded,
-        isCustom: false,
-      },
-      { merge: true },
-    );
-  }, [address, navigation, preferredUnit]);
+    navigation.popTo('ReceiveDetails', { request: undefined }, { merge: true });
+  }, [navigation]);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['bottom', 'left', 'right']}>
       <View style={styles.flex}>
-        <AmountInput.AmountInput unit={unit} amount={amount || ''} onChangeText={setAmount} onAmountUnitChange={setUnit} />
+        <AmountInput
+          unit={unit}
+          amount={amount}
+          onChangeText={handleAmountChange}
+          onAmountUnitChange={setUnit}
+          fiatXna={fiatXna}
+          onFiatConversion={setFiatXna}
+        />
         <View style={[styles.customAmount, stylesHook.customAmount]}>
           <TextInput
             onChangeText={handleLabelChange}

@@ -175,10 +175,6 @@ export class AbstractWallet {
 
   // --- capability flags. Subclasses override to opt in. ---
 
-  async allowOnchainAddress(): Promise<boolean> {
-    return true;
-  }
-
   allowReceive(): boolean {
     return true;
   }

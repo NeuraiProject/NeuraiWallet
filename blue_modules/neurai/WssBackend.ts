@@ -8,7 +8,16 @@ import { parseRawSats, parseMoneySats, satsToXna } from './amounts';
  * This adapter maps that protocol onto the wallet's `NeuraiBackend` surface.
  */
 
-import { AddressDelta, BackendConfig, FeeEstimate, MempoolEntry, NeuraiBackend, NeuraiUtxo } from './NeuraiBackend';
+import {
+  AddressChangedEvent,
+  AddressChangedListener,
+  AddressDelta,
+  BackendConfig,
+  FeeEstimate,
+  MempoolEntry,
+  NeuraiBackend,
+  NeuraiUtxo,
+} from './NeuraiBackend';
 import { CHAIN_PARAMS, type NeuraiChainType } from './networkConfig';
 import { LOCAL_FEE_RATE_XNA_PER_KB } from './feePolicy';
 
@@ -133,34 +142,22 @@ function getWebSocketCtor(): WebSocketCtor {
 }
 
 function responseError(error: WssError): Error {
-  const err = new Error(error.message || 'WSS request failed') as Error & { code?: number; nodeCode?: number; data?: unknown; details?: WssError };
+  const err = new Error(error.message || 'WSS request failed') as Error & {
+    code?: number;
+    nodeCode?: number;
+    data?: unknown;
+    details?: WssError;
+  };
   err.code = error.code;
   err.details = error;
-  if(typeof error.node_code === "number") err.nodeCode=error.node_code;
-  if(error.data !== undefined) err.data=error.data;
+  if (typeof error.node_code === 'number') err.nodeCode = error.node_code;
+  if (error.data !== undefined) err.data = error.data;
   return err;
 }
 
 function isOpen(ws: WebSocketLike | null): boolean {
   return !!ws && ws.readyState === 1;
 }
-
-/** Payload of an `address.changed` server push. Mirrors the protocol doc. */
-export type AddressChangedEvent = {
-  address: string;
-  status?: string;
-  reason?: 'block' | 'mempool' | 'resync' | 'manual';
-  height?: number;
-  balance?: { confirmed?: bigint | string | number; unconfirmed?: bigint | string | number };
-  delta?: {
-    added_txids?: string[];
-    confirmed_txids?: string[];
-    removed_txids?: string[];
-    touched_assets?: string[];
-  };
-};
-
-export type AddressChangedListener = (event: AddressChangedEvent) => void;
 
 export class WssBackend implements NeuraiBackend {
   readonly kind = 'wss' as const;
@@ -198,6 +195,7 @@ export class WssBackend implements NeuraiBackend {
 
   private readonly authToken?: string;
   private ws: WebSocketLike | null = null;
+  private disposed = false;
   private connectPromise: Promise<void> | null = null;
   private resumePromise: Promise<void> | null = null;
   private nextId = 1;
@@ -585,6 +583,7 @@ export class WssBackend implements NeuraiBackend {
   }
 
   private openConnection(protocol: string): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('Wallet Services backend disconnected'));
     const protocols = this.authToken ? [WIRE_PROTOCOL, `auth.${this.authToken}`] : [WIRE_PROTOCOL];
     const ws = new (getWebSocketCtor())(this.url, protocols);
     this.ws = ws;
@@ -776,6 +775,7 @@ export class WssBackend implements NeuraiBackend {
   }
 
   disconnect(): void {
+    this.disposed = true;
     this.close();
   }
 

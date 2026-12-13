@@ -12,10 +12,7 @@ import EFQRCode
 class ReceiveInterfaceController: WKInterfaceController {
 
     static let identifier = "ReceiveInterfaceController"
-    private var wallet: Wallet?
-    private var receiveMethod: ReceiveMethod = .Onchain
-    private var interfaceMode: ReceiveInterfaceMode = .Address
-    var receiveType: ReceiveType = .Address
+    private var interfaceMode: ReceiveInterfaceMode = .QRCode
     @IBOutlet weak var addressLabel: WKInterfaceLabel!
     @IBOutlet weak var loadingIndicator: WKInterfaceGroup!
     @IBOutlet weak var imageInterface: WKInterfaceImage!
@@ -31,30 +28,14 @@ class ReceiveInterfaceController: WKInterfaceController {
 
     override func awake(withContext context: Any?) {
         super.awake(withContext: context)
-        guard let passedContext = context as? (Int, ReceiveMethod, ReceiveType) else {
+        guard let address = context as? String, !address.isEmpty else {
             pop()
             return
         }
-        let wallet = WatchDataSource.shared.wallets[passedContext.0]
-        self.wallet = wallet
-        receiveMethod = passedContext.1
-        receiveType = passedContext.2
-        setupView()
-    }
-
-    private func setupView() {
-      if receiveMethod == .CreateInvoice && (wallet?.type == .lightningCustodianWallet) {
-        presentController(withName: SpecifyInterfaceController.identifier, context: wallet?.id)
-        } else {
-            setupQRCode()
-            setupMenuItems()
-        }
-    }
-
-    private func setupQRCode() {
-      guard let address = receiveType == .Address ? wallet?.receiveAddress : wallet?.paymentCode else { return }
+        userActivity.userInfo = [HandOffUserInfoKey.ReceiveOnchain.rawValue: address]
         addressLabel.setText(address)
-        generateQRCode(from: address)
+        generateQRCode(from: "xna:" + address)
+        setupMenuItems()
     }
 
     private func generateQRCode(from content: String) {
@@ -64,7 +45,7 @@ class ReceiveInterfaceController: WKInterfaceController {
                 let image = UIImage(cgImage: cgImage)
                 self.imageInterface.setImage(image)
                 self.loadingIndicator.setHidden(true)
-                self.imageInterface.setHidden(false)
+                self.updateView()
             }
         }
     }
@@ -82,17 +63,6 @@ class ReceiveInterfaceController: WKInterfaceController {
     private func updateView() {
         addressLabel.setHidden(interfaceMode != .Address)
         imageInterface.setHidden(interfaceMode != .QRCode)
-    }
-
-    override func didAppear() {
-        super.didAppear()
-        if isCreatingInvoice() {
-            presentController(withName: SpecifyInterfaceController.identifier, context: wallet?.id)
-        }
-    }
-
-    private func isCreatingInvoice() -> Bool {
-      return receiveMethod == .CreateInvoice && (wallet?.type == .lightningCustodianWallet)
     }
 
     override func didDeactivate() {

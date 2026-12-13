@@ -1,16 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RouteProp, useFocusEffect, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { BackHandler, Image, ImageSourcePropType, Platform, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Animated, { Easing, Layout, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import Share from 'react-native-share';
-import * as BlueElectrum from '../../blue_modules/BlueElectrum';
-import { fiatToXNA, satoshiToXNA } from '../../blue_modules/currency';
 import triggerHapticFeedback, { HapticFeedbackTypes } from '../../blue_modules/hapticFeedback';
 import { majorTomToGroundControl, tryToObtainPermissions } from '../../blue_modules/notifications';
 import { BlueText } from '../../BlueComponents';
-import DeeplinkSchemaMatch from '../../class/deeplink-schema-match';
-import { isNeuraiWallet } from '../../class/wallets/is-neurai-wallet';
+import { encodeNeuraiPaymentUri } from '../../class/neurai-uri-match';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
 import { SILENT_PAYMENT_ACCENT, silentPaymentTint } from '../../blue_modules/neurai/silentPayments';
 import { isTestnetChain } from '../../blue_modules/neurai/networkConfig';
@@ -18,12 +15,9 @@ import presentAlert from '../../components/Alert';
 import HomeActions, { HomeAction } from '../../components/home/HomeActions';
 import CopyTextToClipboard, { CopyTextToClipboardHandle } from '../../components/CopyTextToClipboard';
 import HandOffComponent from '../../components/HandOffComponent';
-import HeaderMenuButton from '../../components/HeaderMenuButton';
 import QRCode from '../../components/QRCode';
 import QrStaggerReveal from '../../components/QrStaggerReveal';
-import SegmentedControl from '../../components/SegmentedControl';
 import { useTheme } from '../../components/themes';
-import { TransactionPendingIconBig } from '../../components/TransactionPendingIconBig';
 import { HandOffActivityType } from '../../components/types';
 import { useSettings } from '../../hooks/context/useSettings';
 import { useStorage } from '../../hooks/context/useStorage';
@@ -31,17 +25,8 @@ import { useExtendedNavigation } from '../../hooks/useExtendedNavigation';
 import loc, { formatBalance } from '../../loc';
 import { XnaUnit } from '../../models/xnaUnits';
 import { ReceiveDetailsStackParamList } from '../../navigation/ReceiveDetailsStackParamList';
-import { CommonToolTipActions } from '../../typings/CommonToolTipActions';
-import { BlueSpacing40 } from '../../components/BlueSpacing';
 import { BlueLoading } from '../../components/BlueLoading';
 import SafeAreaScrollView from '../../components/SafeAreaScrollView';
-// SuccessView came from the deleted Bitcoin send flow. Inline a minimal
-// stand-in (a check icon) right where it was used; we'll come back with a
-// proper Neurai-specific success animation later.
-const SuccessView: React.FC = () => null;
-
-const segmentControlValues = [loc.wallets.details_address, loc.bip47.payment_code];
-
 // Tappable receive card layout constants. Kept in one place because the QR
 // size depends on subtracting all the surrounding paddings/margins.
 const CARD_HORIZONTAL_MARGIN = 24;
@@ -88,26 +73,15 @@ type RouteProps = RouteProp<ReceiveDetailsStackParamList, 'ReceiveDetails'>;
 
 const ReceiveDetails = () => {
   const route = useRoute<RouteProps>();
-  const { walletID, address } = route.params;
+  const { walletID, address, request } = route.params;
   const { wallets, saveToDisk, sleep, fetchAndSaveWalletTransactions } = useStorage();
   const { isPQAddressReuseEnabled } = useSettings();
   // The app's theme, which can differ from the system's: the action icons and the address follow it.
   const { colors, closeImage, dark: isDarkTheme } = useTheme();
-  const [customLabel, setCustomLabel] = useState('');
-  const [customAmount, setCustomAmount] = useState('');
-  const [customUnit, setCustomUnit] = useState<XnaUnit>(XnaUnit.XNA);
-  const [bip21encoded, setBip21encoded] = useState('');
-  const [isCustom, setIsCustom] = useState(false);
-  const [showPendingBalance, setShowPendingBalance] = useState(false);
-  const [showConfirmedBalance, setShowConfirmedBalance] = useState(false);
-  const [showAddress, setShowAddress] = useState(false);
-  const [currentTab, setCurrentTab] = useState(segmentControlValues[0]);
-  const { goBack, setParams, setOptions, navigate } = useExtendedNavigation<NavigationProps>();
-  const [intervalMs, setIntervalMs] = useState(5000);
-  const [eta, setEta] = useState('');
-  const [initialConfirmed, setInitialConfirmed] = useState(0);
-  const [initialUnconfirmed, setInitialUnconfirmed] = useState(0);
   const [displayBalance, setDisplayBalance] = useState('');
+  const showAddress = !!address && !displayBalance;
+  const paymentUri = address ? encodeNeuraiPaymentUri({ address, amount: request?.xna, label: request?.label }) : '';
+  const { goBack, setParams, setOptions, navigate } = useExtendedNavigation<NavigationProps>();
   const [qrCodeSize, setQRCodeSize] = useState(90);
   const [silentPaymentCode, setSilentPaymentCode] = useState('');
   const [showSilentPayment, setShowSilentPayment] = useState(false);
@@ -117,11 +91,6 @@ const ReceiveDetails = () => {
   // NIP-047: like the node, only strict ECDSA wallets have a silent payment identity.
   const silentPaymentWallet = wallet instanceof NeuraiECDSAWallet ? wallet : undefined;
   const isSilentPaymentShown = showSilentPayment && silentPaymentCode.length > 0;
-  // BIP47 was Bitcoin-only; Neurai wallets do not publish payment codes.
-  const isBIP47Enabled = false;
-
-  const paymentCodeString = useMemo(() => '', []);
-
   /** Dark: theme input surface (#262626) reads softer than pure elevated / system gray 6. Light: iOS-style grouped background. */
   const cardBackgroundColor = isDarkTheme ? colors.inputBackgroundColor : '#F2F2F7';
 
@@ -141,9 +110,6 @@ const ReceiveDetails = () => {
     /** Total width: QR + white card padding + gray card horizontal padding (each side). */
     receiveCardColumn: {
       width: qrCodeSize + QR_CARD_PADDING * 2 + CARD_INTERNAL_PADDING * 2,
-    },
-    bip47NotFound: {
-      color: colors.foregroundColor,
     },
     qrPlaceholderFill: {
       backgroundColor: isDarkTheme ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)',
@@ -167,262 +133,96 @@ const ReceiveDetails = () => {
     copyRef.current?.copy({ suppressHaptic: true });
   }, []);
 
-  const setAddressBIP21Encoded = useCallback(
-    (addr: string) => {
-      const scheme = isNeuraiWallet(wallet) ? 'xna' : 'bitcoin';
-      const newBip21encoded = DeeplinkSchemaMatch.bip21encode(addr, undefined, scheme);
-      setParams({ address: addr });
-      setBip21encoded(newBip21encoded);
-      setShowAddress(true);
-    },
-    [setParams, wallet],
+  useFocusEffect(
+    useCallback(() => {
+      if (!wallet || address) return;
+      let active = true;
+      const derive = async () => {
+        let next;
+        try {
+          next =
+            wallet.walletKind === 'pq' && isPQAddressReuseEnabled
+              ? await wallet.getStaticReceiveAddress()
+              : await Promise.race([wallet.getAddressAsync(), sleep(1000)]);
+        } catch (error) {
+          console.warn('Error fetching wallet address:', error);
+        }
+        if (next === undefined) next = wallet.getAddress();
+        else if (next) saveToDisk().catch(() => {}); // reported by saveToDisk
+        if (!active) return;
+        if (next) setParams({ address: next });
+        else presentAlert({ title: loc.errors.error, message: loc.receive.address_not_found });
+      };
+      derive().catch(error => console.warn('Receive address unavailable:', error));
+      return () => {
+        active = false;
+      };
+    }, [wallet, address, isPQAddressReuseEnabled, sleep, saveToDisk, setParams]),
   );
 
-  const obtainWalletAddress = useCallback(async () => {
-    console.debug('ReceiveDetails - componentDidMount');
-    // this function should only be called when wallet exists
-    if (!wallet) {
-      console.warn('Wallet not found');
-      return;
-    }
-    const walletChain = isNeuraiWallet(wallet) ? (isTestnetChain(wallet.network) ? 'testnet' : 'mainnet') : 'mainnet';
-
-    if (address) {
-      try {
-        await tryToObtainPermissions();
-        majorTomToGroundControl([address], [], [], walletChain);
-      } catch (error) {
-        console.error('Error obtaining notifications permissions:', error);
-      }
-      return;
-    }
-
-    const usePQReuse = isNeuraiWallet(wallet) && wallet.walletKind === 'pq' && isPQAddressReuseEnabled;
-    let newAddress;
-    if (usePQReuse) {
-      try {
-        newAddress = await wallet.getStaticReceiveAddress();
-      } catch (error) {
-        console.warn('PQ static address fetch failed:', error);
-      }
-    } else {
-      // Legacy/HD path: derive a fresh receive address. The `isElectrumDisabled`
-      // gate that used to wrap this was a BlueWallet leftover — Neurai does not
-      // use Electrum, and with the gate on (the default) HD wallets fell through
-      // to the sync `getAddress()` below, which returns false before the engine
-      // is bootstrapped and trips `address_not_found`.
-      try {
-        newAddress = await Promise.race([wallet.getAddressAsync(), sleep(1000)]);
-      } catch (error) {
-        console.warn('Error fetching wallet address:', error);
-      }
-    }
-    if (newAddress === undefined) {
-      newAddress = wallet.getAddress();
-    } else {
-      saveToDisk().catch(() => {}); // reported by saveToDisk
-    }
-
-    if (!newAddress) {
-      presentAlert({ title: loc.errors.error, message: loc.receive.address_not_found });
-      return;
-    }
-
-    setAddressBIP21Encoded(newAddress);
-
-    try {
-      await tryToObtainPermissions();
-      majorTomToGroundControl([newAddress], [], [], walletChain);
-    } catch (error) {
-      console.error('Error obtaining notifications permissions:', error);
-    }
-  }, [wallet, saveToDisk, address, setAddressBIP21Encoded, isPQAddressReuseEnabled, sleep]);
-
-  const onEnablePaymentsCodeSwitchValue = useCallback(() => {
-    // BIP47 is Bitcoin-only; left as a no-op so the existing handler wiring
-    // keeps compiling. The toggle in the header menu is hidden via
-    // `wallet.allowBIP47()` returning false on every Neurai wallet.
-    saveToDisk().catch(() => {}); // reported by saveToDisk
-    obtainWalletAddress();
-  }, [saveToDisk, obtainWalletAddress]);
-
   useEffect(() => {
-    if (showConfirmedBalance) {
-      triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
-    }
-  }, [showConfirmedBalance]);
-
-  useEffect(() => {
-    if (address && !isCustom) {
-      setAddressBIP21Encoded(address);
-    }
-  }, [address, isCustom, setAddressBIP21Encoded]);
-
-  const toolTipActions = useMemo(() => {
-    const action = { ...CommonToolTipActions.PaymentsCode };
-    action.menuState = isBIP47Enabled;
-    return [action];
-  }, [isBIP47Enabled]);
-
-  const onPressMenuItem = useCallback(() => {
-    onEnablePaymentsCodeSwitchValue();
-  }, [onEnablePaymentsCodeSwitchValue]);
-
-  const HeaderRight = useMemo(
-    () => <HeaderMenuButton actions={toolTipActions} onPressMenuItem={onPressMenuItem} />,
-    [onPressMenuItem, toolTipActions],
-  );
+    if (!wallet || !address) return;
+    const chain = isTestnetChain(wallet.network) ? 'testnet' : 'mainnet';
+    tryToObtainPermissions()
+      .then(() => majorTomToGroundControl([address], [], [], chain))
+      .catch(error => console.warn('Receive notifications unavailable:', error));
+  }, [wallet, address]);
 
   const renderHeaderCloseButton = useCallback(
     () => <ReceiveDetailsCloseButton closeImage={closeImage} onPress={goBack} />,
     [closeImage, goBack],
   );
 
-  const renderHeaderRightMenu = useCallback(() => HeaderRight, [HeaderRight]);
-
   useEffect(() => {
     const androidNoDuplicateBack = Platform.OS === 'android' ? { headerBackVisible: false as const } : {};
-
-    if (wallet?.allowBIP47() && isBIP47Enabled) {
-      setOptions({
-        ...androidNoDuplicateBack,
-        headerLeft: renderHeaderCloseButton,
-        headerRight: renderHeaderRightMenu,
-      });
-      return;
-    }
-
-    // When payment-code menu is hidden, move close button to the right.
-    // Android: static `navigationStyle` uses `headerBackImageSource` for left "close"; hide back so only `headerRight` shows.
     setOptions({
       ...androidNoDuplicateBack,
       headerLeft: () => null,
       headerRight: renderHeaderCloseButton,
     });
-  }, [isBIP47Enabled, renderHeaderCloseButton, renderHeaderRightMenu, setOptions, wallet]);
+  }, [renderHeaderCloseButton, setOptions]);
 
-  // re-fetching address balance periodically
+  // Saving any wallet replaces the storage callback, even while this address stays on screen.
+  const refreshWallet = useRef(fetchAndSaveWalletTransactions);
   useEffect(() => {
-    console.debug('receive/details - useEffect');
+    refreshWallet.current = fetchAndSaveWalletTransactions;
+  }, [fetchAndSaveWalletTransactions]);
 
-    // Neurai wallets use the Neurai backend (see blue_modules/neurai); the
-    // BlueElectrum-based polling below is Bitcoin-era code that cannot decode
-    // the `xna:` URI scheme either, so skip it entirely.
-    if (isNeuraiWallet(wallet)) return;
-
-    const intervalId = setInterval(async () => {
+  // Record a baseline as soon as the address appears. Never compare replies
+  // from different addresses or let a slow response overtake a newer one.
+  useEffect(() => {
+    setDisplayBalance('');
+    if (!wallet || !address) return;
+    let active = true;
+    let previous: bigint | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
       try {
-        const decoded = DeeplinkSchemaMatch.bip21decode(bip21encoded);
-        const addressToUse = address || decoded.address;
-        if (!addressToUse) return;
-
-        console.debug('checking address', addressToUse, 'for balance...');
-        const balance = await BlueElectrum.getBalanceByAddress(addressToUse);
-        console.debug('...got', balance);
-
-        if (balance.unconfirmed > 0) {
-          if (initialConfirmed === 0 && initialUnconfirmed === 0) {
-            setInitialConfirmed(balance.confirmed);
-            setInitialUnconfirmed(balance.unconfirmed);
-            setIntervalMs(25000);
-            triggerHapticFeedback(HapticFeedbackTypes.ImpactHeavy);
-          }
-
-          const txs = await BlueElectrum.getMempoolTransactionsByAddress(addressToUse);
-          const tx = txs.pop();
-          if (tx) {
-            const rez = await BlueElectrum.multiGetTransactionByTxid([tx.tx_hash], true, 10);
-            if (rez[tx.tx_hash] && rez[tx.tx_hash].vsize) {
-              const satPerVbyte = Math.round(tx.fee / rez[tx.tx_hash].vsize);
-              const fees = await BlueElectrum.estimateFees();
-              if (satPerVbyte >= fees.fast) {
-                setEta(loc.formatString(loc.transactions.eta_10m));
-              } else if (satPerVbyte >= fees.medium) {
-                setEta(loc.formatString(loc.transactions.eta_3h));
-              } else {
-                setEta(loc.formatString(loc.transactions.eta_1d));
-              }
-            }
-          }
-
+        const balance = await wallet.getBackend().getBalance([address]);
+        if (!active) return;
+        if (previous !== undefined && balance > previous) {
+          const delta = balance - previous;
+          triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
           setDisplayBalance(
-            loc.formatString(loc.transactions.pending_with_amount, {
-              amt1: formatBalance(balance.unconfirmed, XnaUnit.LOCAL_CURRENCY, true).toString(),
-              amt2: formatBalance(balance.unconfirmed, XnaUnit.XNA, true).toString(),
+            loc.formatString(loc.transactions.received_with_amount, {
+              amt1: formatBalance(delta, XnaUnit.LOCAL_CURRENCY, true).toString(),
+              amt2: formatBalance(delta, XnaUnit.XNA, true).toString(),
             }),
           );
-          setShowPendingBalance(true);
-          setShowAddress(false);
-        } else if (balance.unconfirmed === 0 && initialUnconfirmed !== 0) {
-          // now, handling a case when unconfirmed == 0, but in past it wasnt (i.e. it changed while user was
-          // staring at the screen)
-          const balanceToShow = balance.confirmed - initialConfirmed;
-
-          if (balanceToShow > 0) {
-            // address has actually more coins than initially, so we definitely gained something
-            setShowConfirmedBalance(true);
-            setShowPendingBalance(false);
-            setShowAddress(false);
-            setDisplayBalance(
-              loc.formatString(loc.transactions.received_with_amount, {
-                amt1: formatBalance(balanceToShow, XnaUnit.LOCAL_CURRENCY, true).toString(),
-                amt2: formatBalance(balanceToShow, XnaUnit.XNA, true).toString(),
-              }),
-            );
-            if (walletID) {
-              fetchAndSaveWalletTransactions(walletID);
-            }
-          } else {
-            // rare case, but probable. transaction evicted from mempool (maybe cancelled by the sender)
-            setShowConfirmedBalance(false);
-            setShowPendingBalance(false);
-            setShowAddress(true);
-          }
+          refreshWallet.current(wallet.getID());
         }
-      } catch (error) {
-        console.debug('Error checking balance:', error);
-      }
-    }, intervalMs);
-
-    return () => clearInterval(intervalId);
-  }, [bip21encoded, address, initialConfirmed, initialUnconfirmed, intervalMs, fetchAndSaveWalletTransactions, walletID, wallet]);
-
-  // Neurai-native balance poll. Hits the wallet's backend every 5 s and
-  // surfaces the success / pending UI when funds arrive at the displayed
-  // address. Backend balances are exact bigint satoshis.
-  const neuraiPrevSatRef = useRef<bigint | null>(null);
-  useEffect(() => {
-    if (!isNeuraiWallet(wallet)) return;
-    if (!address) return;
-    neuraiPrevSatRef.current = null;
-    const intervalId = setInterval(async () => {
-      try {
-        const xnaBalance = await wallet.getBackend().getBalance([address]);
-        const satNow = xnaBalance;
-        const prev = neuraiPrevSatRef.current;
-        neuraiPrevSatRef.current = satNow;
-        if (prev === null) return;
-        if (satNow <= prev) return;
-        const delta = satNow - prev;
-        triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
-        setShowConfirmedBalance(true);
-        setShowPendingBalance(false);
-        setShowAddress(false);
-        setDisplayBalance(
-          loc.formatString(loc.transactions.received_with_amount, {
-            amt1: formatBalance(delta, XnaUnit.LOCAL_CURRENCY, true).toString(),
-            amt2: formatBalance(delta, XnaUnit.XNA, true).toString(),
-          }),
-        );
-        if (walletID) {
-          fetchAndSaveWalletTransactions(walletID);
-        }
+        previous = balance;
       } catch (error) {
         console.debug('Neurai balance poll failed:', error);
       }
-    }, 5000);
-    return () => clearInterval(intervalId);
-  }, [wallet, address, walletID, fetchAndSaveWalletTransactions]);
+      if (active) timer = setTimeout(poll, 5000);
+    };
+    poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [wallet, address]);
 
   useEffect(() => {
     const handleBackButton = () => {
@@ -437,34 +237,13 @@ const ReceiveDetails = () => {
   const renderConfirmedBalance = () => {
     return (
       <View style={styles.scrollBody}>
-        {isCustom && (
+        {request?.label ? (
           <BlueText style={[styles.label, stylesHook.label]} numberOfLines={1}>
-            {customLabel}
+            {request.label}
           </BlueText>
-        )}
-        <SuccessView />
+        ) : null}
         <BlueText style={[styles.label, stylesHook.label]} numberOfLines={1}>
           {displayBalance}
-        </BlueText>
-      </View>
-    );
-  };
-
-  const renderPendingBalance = () => {
-    return (
-      <View style={styles.scrollBody}>
-        {isCustom && (
-          <BlueText style={[styles.label, stylesHook.label]} numberOfLines={1}>
-            {customLabel}
-          </BlueText>
-        )}
-        <TransactionPendingIconBig />
-        <BlueSpacing40 />
-        <BlueText style={[styles.label, stylesHook.label]} numberOfLines={1}>
-          {displayBalance}
-        </BlueText>
-        <BlueText style={[styles.label, stylesHook.label]} numberOfLines={1}>
-          {eta}
         </BlueText>
       </View>
     );
@@ -502,22 +281,12 @@ const ReceiveDetails = () => {
     return chunks.join('\n');
   }, []);
 
-  const showReceiveSkeleton = !showAddress && !showPendingBalance && !showConfirmedBalance && Boolean(wallet ?? route.params.address);
+  const showReceiveSkeleton = !address && !!wallet;
 
   const renderReceiveSkeleton = () => {
-    const showTabs = Boolean(wallet && isBIP47Enabled);
     return (
       <View style={styles.cardPressable} testID="ReceiveCardSkeleton">
         <View style={[styles.receiveCard, stylesHook.receiveCard, stylesHook.receiveCardColumn]}>
-          {showTabs && (
-            <View style={styles.tabsInsideCard} onStartShouldSetResponder={() => true}>
-              <SegmentedControl
-                values={segmentControlValues}
-                selectedIndex={segmentControlValues.findIndex(tab => tab === currentTab)}
-                onChange={index => setCurrentTab(segmentControlValues[index])}
-              />
-            </View>
-          )}
           <View style={styles.qrCardWrapper}>
             <View style={[styles.qrPlaceholder, stylesHook.qrPlaceholderFill, { width: qrCodeSize, height: qrCodeSize }]} />
           </View>
@@ -527,28 +296,10 @@ const ReceiveDetails = () => {
   };
 
   const renderReceiveCard = () => {
-    const isAddressTab = currentTab === segmentControlValues[0];
-
-    let qrValue: string | undefined;
-    let copyText: string | undefined;
-
-    if (isSilentPaymentShown) {
-      qrValue = silentPaymentURI;
-      copyText = silentPaymentCode;
-    } else if (isAddressTab) {
-      if (!address) return null;
-      qrValue = bip21encoded;
-      copyText = isCustom ? bip21encoded : address;
-    } else if (wallet && isBIP47Enabled) {
-      qrValue = paymentCodeString || undefined;
-      copyText = paymentCodeString || undefined;
-    }
-
-    const showTabs = Boolean(wallet && isBIP47Enabled) && !isSilentPaymentShown;
-    const showTip = !isAddressTab && Boolean(qrValue);
-    const showCustomAmount = isAddressTab && isCustom && !isSilentPaymentShown;
-    // A payment code is about twice as long as an address: four lines keep the same width.
-    const displayCopyText = copyText && isAddressTab ? toBalancedMultilineText(copyText, isSilentPaymentShown ? 4 : 2) : undefined;
+    if (!address) return null;
+    const qrValue = isSilentPaymentShown ? encodeNeuraiPaymentUri({ address: silentPaymentCode }) : paymentUri;
+    const copyText = isSilentPaymentShown ? silentPaymentCode : request ? paymentUri : address;
+    const displayCopyText = toBalancedMultilineText(copyText, isSilentPaymentShown ? 4 : 2);
     const qrSize = isSilentPaymentShown ? qrCodeSize - SILENT_PAYMENT_FRAME_WIDTH * 2 : qrCodeSize;
 
     return (
@@ -563,121 +314,53 @@ const ReceiveDetails = () => {
         testID="ReceiveCard"
       >
         <Animated.View style={[styles.receiveCard, stylesHook.receiveCard, stylesHook.receiveCardColumn, pressAnimatedStyle]}>
-          {showTabs && (
-            <View
-              style={styles.tabsInsideCard}
-              // Keep tab interactions local: tapping segmented control should not
-              // trigger the parent receive-card copy press.
-              onStartShouldSetResponder={() => true}
-            >
-              <SegmentedControl
-                values={segmentControlValues}
-                selectedIndex={segmentControlValues.findIndex(tab => tab === currentTab)}
-                onChange={index => setCurrentTab(segmentControlValues[index])}
-              />
-            </View>
-          )}
-
           {isSilentPaymentShown && (
             <View style={styles.silentPaymentBadge} testID="SilentPaymentBadge">
               <Text style={styles.silentPaymentBadgeText}>{loc.receive.silent_payments}</Text>
             </View>
           )}
 
-          {showTip && <BlueText style={[styles.paymentCodeDescription, stylesHook.label]}>{loc.receive.bip47_explanation}</BlueText>}
-
-          {showCustomAmount && (
+          {request && !isSilentPaymentShown && (
             <View style={styles.customAmountWrapper}>
-              {getDisplayAmount() && (
-                <BlueText testID="BitcoinAmountText" style={[styles.amount, stylesHook.amount]} numberOfLines={1}>
-                  {getDisplayAmount()}
+              {request.xna && (
+                <BlueText testID="XnaAmountText" style={[styles.amount, stylesHook.amount]} numberOfLines={1}>
+                  {request.xna} XNA
                 </BlueText>
               )}
-              {customLabel?.length > 0 && (
+              {request.label.length > 0 && (
                 <BlueText testID="CustomAmountDescriptionText" style={[styles.label, stylesHook.label]} numberOfLines={1}>
-                  {customLabel}
+                  {request.label}
                 </BlueText>
               )}
             </View>
           )}
 
-          {qrValue ? (
-            <View style={[styles.qrCardWrapper, isSilentPaymentShown && styles.silentPaymentQrFrame]} testID="ReceiveQrCard">
-              <QrStaggerReveal size={qrSize} maskColor="#FFFFFF" runKey={`${currentTab}|${qrValue}`}>
-                <QRCode value={qrValue} size={qrSize} />
-              </QrStaggerReveal>
-            </View>
-          ) : (
-            <View style={styles.bip47NotFoundContainer}>
-              <Text style={stylesHook.bip47NotFound}>{loc.bip47.not_found}</Text>
-            </View>
-          )}
+          <View style={[styles.qrCardWrapper, isSilentPaymentShown && styles.silentPaymentQrFrame]} testID="ReceiveQrCard">
+            <QrStaggerReveal size={qrSize} maskColor="#FFFFFF" runKey={qrValue}>
+              <QRCode value={qrValue} size={qrSize} />
+            </QrStaggerReveal>
+          </View>
 
-          {copyText && (
-            <>
-              <View style={styles.cardSpacer} />
-              <View style={styles.addressRow}>
-                <CopyTextToClipboard
-                  ref={copyRef}
-                  text={copyText}
-                  displayText={displayCopyText}
-                  isAddress={isAddressTab}
-                  truncated={false}
-                  interactive={false}
-                />
-              </View>
-            </>
-          )}
+          <View style={styles.cardSpacer} />
+          <View style={styles.addressRow}>
+            <CopyTextToClipboard
+              ref={copyRef}
+              text={copyText}
+              displayText={displayCopyText}
+              isAddress
+              truncated={false}
+              interactive={false}
+            />
+          </View>
         </Animated.View>
       </Pressable>
     );
   };
 
-  const hasIncomingCustomParams =
-    route.params?.customLabel !== undefined ||
-    route.params?.customAmount !== undefined ||
-    route.params?.customUnit !== undefined ||
-    route.params?.bip21encoded !== undefined ||
-    route.params?.isCustom !== undefined;
-
-  useFocusEffect(
-    useCallback(() => {
-      if (isCustom || hasIncomingCustomParams) return () => {};
-      let cancelled = false;
-      (async () => {
-        try {
-          if (wallet) {
-            await obtainWalletAddress();
-          } else if (!wallet && address) {
-            setAddressBIP21Encoded(address);
-          }
-        } catch (error) {
-          if (!cancelled) {
-            console.error('Error during focus effect:', error);
-          }
-        }
-      })();
-      return () => {
-        cancelled = true;
-      };
-    }, [wallet, address, obtainWalletAddress, setAddressBIP21Encoded, isCustom, hasIncomingCustomParams]),
-  );
-
   const showCustomAmountModal = useCallback(() => {
     if (!address) return;
-    navigate('ReceiveCustomAmount', {
-      address,
-      currentLabel: customLabel,
-      currentAmount: customAmount,
-      currentUnit: customUnit,
-      preferredUnit: wallet?.getPreferredBalanceUnit() || XnaUnit.XNA,
-    });
-  }, [address, customAmount, customLabel, customUnit, navigate, wallet]);
-
-  const silentPaymentURI = useMemo(
-    () => (silentPaymentCode ? DeeplinkSchemaMatch.bip21encode(silentPaymentCode, undefined, 'xna') : ''),
-    [silentPaymentCode],
-  );
+    navigate('ReceiveCustomAmount', { request });
+  }, [address, request, navigate]);
 
   const toggleSilentPayment = useCallback(() => {
     if (showSilentPayment || !silentPaymentWallet) {
@@ -699,88 +382,17 @@ const ReceiveDetails = () => {
     }, 0);
   }, [showSilentPayment, silentPaymentWallet]);
 
-  useEffect(() => {
-    const {
-      customLabel: incomingLabel,
-      customAmount: incomingAmount,
-      customUnit: incomingUnit,
-      bip21encoded: incomingBip21,
-      isCustom: incomingIsCustom,
-    } = route.params;
-
-    const noIncomingParams =
-      incomingLabel === undefined &&
-      incomingAmount === undefined &&
-      incomingUnit === undefined &&
-      incomingBip21 === undefined &&
-      incomingIsCustom === undefined;
-
-    if (noIncomingParams) return;
-
-    if (incomingIsCustom) {
-      setIsCustom(true);
-      setCustomLabel(incomingLabel ?? '');
-      setCustomAmount(incomingAmount ?? '');
-      setCustomUnit(incomingUnit ?? XnaUnit.XNA);
-      if (incomingBip21) {
-        setBip21encoded(incomingBip21);
-      }
-      setShowAddress(true);
-      setShowPendingBalance(false);
-      setShowConfirmedBalance(false);
-    } else {
-      const fallbackUnit = wallet?.getPreferredBalanceUnit() || XnaUnit.XNA;
-      setIsCustom(false);
-      setCustomLabel('');
-      setCustomAmount('');
-      setCustomUnit(fallbackUnit);
-      if (incomingBip21) {
-        setBip21encoded(incomingBip21);
-      }
-      setShowAddress(true);
-      setShowPendingBalance(false);
-      setShowConfirmedBalance(false);
-    }
-
-    setParams({ customLabel: undefined, customAmount: undefined, customUnit: undefined, bip21encoded: undefined, isCustom: undefined });
-  }, [route.params, setParams, wallet]);
-
-  /**
-   * @returns {string} BTC amount, accounting for current `customUnit` and `customUnit`
-   */
-  const getDisplayAmount = (): string | null => {
-    const number = customAmount;
-    if (/^\d+(?:\.\d+)?$/.test(number) && /[1-9]/.test(number)) {
-      switch (customUnit) {
-        case XnaUnit.XNA:
-          return customAmount + ' XNA';
-        case XnaUnit.SATS:
-          return satoshiToXNA(number) + ' XNA';
-        case XnaUnit.LOCAL_CURRENCY:
-          return fiatToXNA(number) + ' XNA';
-      }
-      return customAmount + ' ' + customUnit;
-    } else {
-      return null;
-    }
-  };
-
   const handleShareButtonPressed = () => {
-    // The bare code, which is what a sender pastes into its pay-to field.
-    const message = isSilentPaymentShown ? silentPaymentCode : currentTab === segmentControlValues[0] ? bip21encoded : paymentCodeString;
-
-    if (!message) {
-      presentAlert({ title: loc.errors.error, message: loc.bip47.not_found });
-      return;
-    }
-
+    // Senders paste the bare silent code into the recipient field.
+    const message = isSilentPaymentShown ? silentPaymentCode : paymentUri;
+    if (!message) return;
     Share.open({ message }).catch(error => console.debug('Error sharing:', error));
   };
 
   // Round actions like the home's: an amount (on the address), the silent
   // payment code (ECDSA wallets; filled in its colour while it is shown) and share.
   const receiveActions: HomeAction[] = [];
-  if (showAddress && currentTab === loc.wallets.details_address && !isSilentPaymentShown) {
+  if (showAddress && !isSilentPaymentShown) {
     receiveActions.push({
       key: 'amount',
       label: loc.receive.action_amount,
@@ -807,7 +419,7 @@ const ReceiveDetails = () => {
     icon: 'share',
     testID: 'ReceiveShareButton',
     onPress: handleShareButtonPressed,
-    disabled: !bip21encoded && !(currentTab === segmentControlValues[1] && isBIP47Enabled),
+    disabled: !paymentUri,
   });
 
   return (
@@ -828,10 +440,9 @@ const ReceiveDetails = () => {
         {showAddress && address !== undefined && (
           <HandOffComponent title={loc.send.details_address} type={HandOffActivityType.ReceiveOnchain} userInfo={{ address }} />
         )}
-        {showConfirmedBalance && renderConfirmedBalance()}
-        {showPendingBalance && renderPendingBalance()}
+        {!!displayBalance && renderConfirmedBalance()}
 
-        {!showAddress && !showPendingBalance && !showConfirmedBalance && !showReceiveSkeleton && (
+        {!showAddress && !displayBalance && !showReceiveSkeleton && (
           <View style={styles.loadingContainer}>
             <BlueLoading />
           </View>
@@ -886,19 +497,6 @@ const styles = StyleSheet.create({
     paddingBottom: 16,
     alignItems: 'center',
   },
-  tabsInsideCard: {
-    width: '100%',
-    paddingHorizontal: 8,
-    paddingTop: 4,
-    paddingBottom: 8,
-  },
-  paymentCodeDescription: {
-    alignSelf: 'stretch',
-    textAlign: 'left',
-    paddingHorizontal: 8,
-    paddingTop: 4,
-    paddingBottom: 8,
-  },
   customAmountWrapper: {
     width: '100%',
     paddingHorizontal: 8,
@@ -946,10 +544,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     minHeight: 48,
     justifyContent: 'center',
-  },
-  bip47NotFoundContainer: {
-    paddingVertical: 40,
-    alignItems: 'center',
   },
   loadingContainer: {
     flex: 1,

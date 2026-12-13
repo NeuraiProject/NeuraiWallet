@@ -58,7 +58,7 @@ class TransactionTableRow: NSObject {
 // TransactionTableRow extension for configuration
  extension TransactionTableRow {
    func configure(with transaction: Transaction) {
-     amount = "\(transaction.amount)"
+     amount = transaction.formattedAmount(for: .xna)
      
      type = transaction.type
      

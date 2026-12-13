@@ -1,34 +1,22 @@
 import { TWallet } from '../class/wallets/types';
-import { XnaUnit, Chain } from '../models/xnaUnits';
+import type { ReceiveDetailsStackParamList } from './ReceiveDetailsStackParamList';
+import { Chain } from '../models/xnaUnits';
 import { PromptPasswordConfirmationParams } from '../screen/PromptPasswordConfirmationSheet.types';
-import { ElectrumServerItem } from '../screen/settings/ElectrumSettings';
 import type { NeuraiNetwork } from '../blue_modules/neurai';
 import type { JsonRpcId } from '@neuraiproject/neurai-connect-core';
 import type { NavigatorScreenParams } from '@react-navigation/native';
 import type { AddWalletStackParamList } from './AddWalletStack';
 
 export type ScanQRCodeParamList = {
-  cameraStatusGranted?: boolean;
-  backdoorPressed?: boolean;
   launchedBy?: string;
-  urTotal?: number;
-  urHave?: number;
-  backdoorText?: string;
-  onBarScanned?: (data: string, useBBQR: boolean) => void;
+  onBarScanned?: (data: string) => void;
   showFileImportButton?: boolean;
-  backdoorVisible?: boolean;
-  orientation?: 'portrait';
-  animatedQRCodeData?: Record<string, any>;
 };
 
-/**
- * Wallet selection callback used by `SelectWallet`. Mirrors the legacy
- * navigation wrapper but lives here since `SendDetailsStackParamList` was
- * removed alongside the Bitcoin Send flow.
- */
+/** Wallet selection callback used by SelectWallet. */
 export type TNavigationWrapper = { navigation: { pop: () => void; navigate: (...args: unknown[]) => void } };
 
-export type DetailViewStackParamList = {
+export type DetailViewStackParamList = ReceiveDetailsStackParamList & {
   DrawerRoot: undefined;
   UnlockWithScreen: undefined;
   WalletsList: { onBarScanned?: string };
@@ -80,7 +68,6 @@ export type DetailViewStackParamList = {
   ConnectRequest: { id: JsonRpcId };
   ConnectSessions: undefined;
   About: undefined;
-  ElectrumSettings: { server?: ElectrumServerItem; onBarScanned?: string };
   SettingsBlockExplorer: undefined;
   EncryptStorage: undefined;
   Language: undefined;
@@ -89,17 +76,6 @@ export type DetailViewStackParamList = {
   ReleaseNotes: undefined;
   WalletXpub: { walletID: string; xpub: string };
   HardwareBackupInfo: { walletID: string };
-  ReceiveDetails: {
-    walletID?: string;
-    address: string;
-  };
-  ReceiveCustomAmount: {
-    address: string;
-    currentLabel?: string;
-    currentAmount?: string;
-    currentUnit?: XnaUnit;
-    preferredUnit?: XnaUnit;
-  };
   ScanQRCode: ScanQRCodeParamList;
   PromptPasswordConfirmationSheet: PromptPasswordConfirmationParams | undefined;
   EncryptionUpgradeSheet: undefined;

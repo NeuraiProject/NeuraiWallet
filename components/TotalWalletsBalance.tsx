@@ -55,7 +55,7 @@ const TotalWalletsBalance: React.FC = React.memo(() => {
             text: loc.formatString(loc.total_balance_view.display_in_fiat, { currency: preferredFiatCurrency.endPointKey }),
             hidden: isTestnet || totalBalancePreferredUnit === XnaUnit.LOCAL_CURRENCY,
           },
-          { ...CommonToolTipActions.ViewInBitcoin, hidden: isTestnet || totalBalancePreferredUnit === XnaUnit.XNA },
+          { ...CommonToolTipActions.ViewInXna, hidden: isTestnet || totalBalancePreferredUnit === XnaUnit.XNA },
         ],
       },
       CommonToolTipActions.CopyAmount,
@@ -71,7 +71,7 @@ const TotalWalletsBalance: React.FC = React.memo(() => {
         case CommonToolTipActions.ViewInFiat.id:
           await setTotalBalancePreferredUnitStorage(XnaUnit.LOCAL_CURRENCY);
           break;
-        case CommonToolTipActions.ViewInBitcoin.id:
+        case CommonToolTipActions.ViewInXna.id:
           await setTotalBalancePreferredUnitStorage(XnaUnit.XNA);
           break;
         case CommonToolTipActions.Hide.id:

@@ -12,7 +12,7 @@
  * Switching wallet starts a fresh body (keyed by wallet), as leaving the old
  * wallet screen did.
  */
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -71,7 +71,6 @@ import { useEncryptionUpgradeOffer } from '../../hooks/useEncryptionUpgradeOffer
 import useWalletSubscribe from '../../hooks/useWalletSubscribe';
 import loc from '../../loc';
 import { XnaUnit } from '../../models/xnaUnits';
-import { ConnectionPollContext } from '../../navigation/ConnectionPollContext';
 import ActionSheet from '../ActionSheet';
 import { appAlert } from '../../components/AppDialog';
 
@@ -515,7 +514,6 @@ const WalletHome: React.FC = () => {
   const navigation = useExtendedNavigation();
   // After an unlock that opened an old CryptoJS bucket (H08).
   useEncryptionUpgradeOffer();
-  const connectionPoll = useContext(ConnectionPollContext);
   const p = useHomePalette();
   const updating = walletTransactionUpdateStatus !== WalletTransactionsStatus.NONE;
 
@@ -525,7 +523,6 @@ const WalletHome: React.FC = () => {
   // interactive; the push handler does the heavy refetch in the background.
   useFocusEffect(
     useCallback(() => {
-      connectionPoll?.pollConnection();
       const handle = InteractionManager.runAfterInteractions(() => {
         for (const w of wallets) {
           if (!isNeuraiWallet(w)) continue;
@@ -533,16 +530,13 @@ const WalletHome: React.FC = () => {
         }
       });
       return () => handle.cancel();
-    }, [connectionPoll, wallets]),
+    }, [wallets]),
   );
 
   const onBarScanned = useCallback(
     (value: any) => {
       if (!value) return;
       try {
-        // Neurai first: a scanned `nc:` pairing opens the Connect flow and an
-        // `xna:` request opens the send flow; anything else falls through to
-        // the older router inside the matcher.
         NeuraiUriMatch.navigationRouteFor(
           { url: value },
           completionValue => {
@@ -550,11 +544,10 @@ const WalletHome: React.FC = () => {
             // @ts-ignore: route tuples from the matcher are not typed
             navigation.navigate(...completionValue);
           },
-          undefined,
           {
             onPayment: payment => {
               triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
-              if (!openNeuraiPaymentUri(navigation, wallets, payment)) appAlert(loc.send.header, loc.wallets.select_no_bitcoin);
+              if (!openNeuraiPaymentUri(navigation, wallets, payment)) appAlert(loc.send.header, loc.wallets.select_no_wallet);
             },
           },
         );
@@ -612,7 +605,7 @@ const WalletHome: React.FC = () => {
     return (
       <View style={[styles.flex, { backgroundColor: p.ground }]} testID="Wallets">
         <HomeTopBar network={network} updating={updating} onOpenWallets={openWallets} onOpenSettings={openSettings} />
-        <ScrollView>
+        <ScrollView testID="EmptyWalletScroll">
           <Text style={[styles.guideTitle, { color: p.ink }]} accessibilityRole="header">
             {loc.wallets.add_guide_title}
           </Text>

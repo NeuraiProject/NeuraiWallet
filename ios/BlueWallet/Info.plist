@@ -11,23 +11,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>BlueWallet</string>
+	<string>NeuraiWallet</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
-		<dict>
-			<key>CFBundleTypeIconFiles</key>
-			<array/>
-			<key>CFBundleTypeName</key>
-			<string>PSBT</string>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>LSHandlerRank</key>
-			<string>Owner</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>io.bluewallet.psbt</string>
-			</array>
-		</dict>
 		<dict>
 			<key>CFBundleTypeIconFiles</key>
 			<array/>
@@ -41,48 +27,6 @@
 			<array>
 				<string>public.jpeg</string>
 				<string>public.image</string>
-			</array>
-		</dict>
-		<dict>
-			<key>CFBundleTypeIconFiles</key>
-			<array/>
-			<key>CFBundleTypeName</key>
-			<string>TXN</string>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>LSHandlerRank</key>
-			<string>Owner</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>io.bluewallet.psbt.txn</string>
-			</array>
-		</dict>
-		<dict>
-			<key>CFBundleTypeIconFiles</key>
-			<array/>
-			<key>CFBundleTypeName</key>
-			<string>ELECTRUMBACKUP</string>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>LSHandlerRank</key>
-			<string>Owner</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>io.bluewallet.backup</string>
-			</array>
-		</dict>
-		<dict>
-			<key>CFBundleTypeIconFiles</key>
-			<array/>
-			<key>CFBundleTypeName</key>
-			<string>BW COSIGNER</string>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>LSHandlerRank</key>
-			<string>Owner</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>io.bluewallet.bwcosigner</string>
 			</array>
 		</dict>
 	</array>
@@ -109,11 +53,7 @@
 			<array>
 				<string>xna</string>
 				<string>neuraiwallet</string>
-				<string>bitcoin</string>
-				<string>lightning</string>
 				<string>bluewallet</string>
-				<string>lapp</string>
-				<string>blue</string>
 			</array>
 		</dict>
 	</array>
@@ -145,9 +85,9 @@
 			<key>INIntentClassName</key>
 			<string>PriceView</string>
 			<key>IntentDescription</key>
-			<string>Quickly view the current Bitcoin market rate.</string>
+			<string>Quickly view the current Neurai market rate.</string>
 			<key>IntentName</key>
-			<string>Bitcoin Price</string>
+			<string>Neurai Price</string>
 		</dict>
 	</array>
 	<key>NSAppTransportSecurity</key>
@@ -248,73 +188,6 @@
 	<true/>
 	<key>UIDesignRequiresCompatibility</key>
 	<true/>
-	<key>UTExportedTypeDeclarations</key>
-	<array>
-		<dict>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-			</array>
-			<key>UTTypeDescription</key>
-			<string>Partially Signed Bitcoin Transaction</string>
-			<key>UTTypeIdentifier</key>
-			<string>io.bluewallet.psbt</string>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>psbt</string>
-				</array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeDescription</key>
-			<string>BW COSIGNER</string>
-			<key>UTTypeIdentifier</key>
-			<string>io.bluewallet.bwcosigner</string>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>bwcosigner</string>
-				</array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-			</array>
-			<key>UTTypeDescription</key>
-			<string>Bitcoin Transaction</string>
-			<key>UTTypeIdentifier</key>
-			<string>io.bluewallet.psbt.txn</string>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>txn</string>
-				</array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-			</array>
-			<key>UTTypeDescription</key>
-			<string>Electrum Backup</string>
-			<key>UTTypeIdentifier</key>
-			<string>io.bluewallet.backup</string>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>backup</string>
-				</array>
-			</dict>
-		</dict>
-	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>

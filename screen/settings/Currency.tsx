@@ -10,20 +10,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import {
-  CurrencyRate,
-  getPreferredCurrency,
-  initCurrencyDaemon,
-  mostRecentFetchedRate,
-  setPreferredCurrency,
-} from '../../blue_modules/currency';
+import { CurrencyRate, mostRecentFetchedRate } from '../../blue_modules/currency';
 import presentAlert from '../../components/Alert';
 import Icon from '../../components/Icon';
 import { SettingsCard, SettingsScreenHeader, SettingsSearchField, useSettingsPalette } from '../../components/settings/SettingsUI';
 import { useSettings } from '../../hooks/context/useSettings';
 import { useExtendedNavigation } from '../../hooks/useExtendedNavigation';
 import loc from '../../loc';
-import { FiatUnit, FiatUnitSource, FiatUnitType, getFiatRate } from '../../models/fiatUnit';
+import { FiatUnit, FiatUnitType } from '../../models/fiatUnit';
 
 dayjs.extend(calendar);
 
@@ -52,9 +46,8 @@ const Currency: React.FC = () => {
   const navigation = useExtendedNavigation();
   const p = useSettingsPalette();
   const insets = useSafeAreaInsets();
-  const { setPreferredFiatCurrencyStorage } = useSettings();
+  const { preferredFiatCurrency: selected, setPreferredFiatCurrencyStorage } = useSettings();
   const [saving, setSaving] = useState<FiatUnitType | undefined>();
-  const [selected, setSelected] = useState<FiatUnitType>(FiatUnit.USD);
   const [rate, setRate] = useState<CurrencyRate>({ LastUpdated: null, Rate: null });
   const [search, setSearch] = useState('');
 
@@ -64,20 +57,15 @@ const Currency: React.FC = () => {
     return ALL_CURRENCIES.filter(item => item.endPointKey.toLowerCase().includes(query) || item.country.toLowerCase().includes(query));
   }, [search]);
 
-  const fetchCurrency = useCallback(async () => {
-    try {
-      const preferred = await getPreferredCurrency();
-      if (preferred === null) throw Error();
-      setSelected(preferred);
-    } catch (_error) {
-      setSelected(FiatUnit.USD);
-    }
-    setRate(await mostRecentFetchedRate());
-  }, []);
-
   useEffect(() => {
-    fetchCurrency();
-  }, [fetchCurrency]);
+    let active = true;
+    mostRecentFetchedRate().then(value => {
+      if (active) setRate(value);
+    });
+    return () => {
+      active = false;
+    };
+  }, [selected]);
 
   const choose = useCallback(
     async (item: FiatUnitType) => {
@@ -85,12 +73,7 @@ const Currency: React.FC = () => {
       Keyboard.dismiss();
       setSaving(item);
       try {
-        await getFiatRate(item.endPointKey);
-        await setPreferredCurrency(item);
-        await initCurrencyDaemon(true);
-        await fetchCurrency();
-        setSelected(item);
-        setPreferredFiatCurrencyStorage(FiatUnit[item.endPointKey]);
+        await setPreferredFiatCurrencyStorage(item);
       } catch (error: any) {
         console.log(error);
         presentAlert({
@@ -100,7 +83,7 @@ const Currency: React.FC = () => {
         setSaving(undefined);
       }
     },
-    [saving, selected.endPointKey, fetchCurrency, setPreferredFiatCurrencyStorage],
+    [saving, selected.endPointKey, setPreferredFiatCurrencyStorage],
   );
 
   const updated = rate.LastUpdated ? dayjs(rate.LastUpdated).calendar() : loc._.never;
@@ -132,7 +115,7 @@ const Currency: React.FC = () => {
               <Text style={[styles.subtitle, { color: p.mutedOnCard }]}>
                 {String(
                   loc.formatString(loc.settings.currency_source_line, {
-                    source: selected.source ?? FiatUnitSource.CoinDesk,
+                    source: selected.source === 'BNR' ? 'CoinGecko + BNR' : selected.source,
                     when: updated,
                   }),
                 )}

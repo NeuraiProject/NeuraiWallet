@@ -24,7 +24,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { NeuraiNetwork } from '../blue_modules/neurai';
 import { isDepinChatSupportedNetwork, type DepinChatNetwork } from '../blue_modules/neurai/depinChatIdentity';
-import { getDepinRpcConfig, getIncompatibleDepinServer } from '../blue_modules/neurai/depinRpcOverrides';
+import { getDepinRpcConfig, getDepinSuspension, getIncompatibleDepinServer } from '../blue_modules/neurai/depinRpcOverrides';
 import { isNeuraiWallet } from '../class/wallets/is-neurai-wallet';
 import { NeuraiHardwareWallet } from '../class/wallets/neurai-hardware-wallet';
 import { useDePINChat } from '../hooks/useDePINChat';
@@ -180,7 +180,7 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
       identity,
       recipientList,
       onMembershipChanged: () => {
-        refreshRecipients().catch(error => console.debug('DePIN recipient refresh failed', error));
+        refreshRecipients().catch(err => console.debug('DePIN recipient refresh failed', err));
       },
       activeTab,
       walletID,
@@ -379,25 +379,28 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
     // Kept from an older version and refused by the current policy: DePIN
     // talks to no server until the user changes it.
     const incompatibleServer = getIncompatibleDepinServer(network);
-    const readiness: DepinReadiness = incompatibleServer
-      ? 'server_incompatible'
-      : pinChange
-        ? 'pool_changed'
-        : conflict
-          ? 'mode_unsupported'
-          : kemMismatch
-            ? 'kem_mismatch'
-            : readyKnown
-              ? registered === false
-                ? poolMode === 'pq'
-                  ? 'needs_kem'
-                  : 'needs_reveal'
-                : serverInfo.enabled !== true
-                  ? 'server_off'
-                  : 'ready'
-              : lastKnownReady
-                ? 'ready'
-                : 'checking';
+    const needsServer = getDepinSuspension(network) === 'electrum';
+    const readiness: DepinReadiness = needsServer
+      ? 'server_needed'
+      : incompatibleServer
+        ? 'server_incompatible'
+        : pinChange
+          ? 'pool_changed'
+          : conflict
+            ? 'mode_unsupported'
+            : kemMismatch
+              ? 'kem_mismatch'
+              : readyKnown
+                ? registered === false
+                  ? poolMode === 'pq'
+                    ? 'needs_kem'
+                    : 'needs_reveal'
+                  : serverInfo.enabled !== true
+                    ? 'server_off'
+                    : 'ready'
+                : lastKnownReady
+                  ? 'ready'
+                  : 'checking';
     const revealProps = {
       depinBalance,
       depinIncoming,
@@ -423,11 +426,15 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
           showsVerticalScrollIndicator={false}
         >
           <DepinHeaderCard readiness={readiness} onOpenServer={openServer} />
-          {incompatibleServer ? (
+          {needsServer || incompatibleServer ? (
             <View style={styles.serverNotice}>
               <ConnectNoticeCard
                 tone="warn"
-                text={loc.formatString(loc.depin.server_incompatible, { url: incompatibleServer })}
+                text={
+                  needsServer
+                    ? loc.depin.server_electrum
+                    : loc.formatString(loc.depin.server_incompatible, { url: incompatibleServer ?? '' })
+                }
                 testID="DepinServerIncompatible"
               />
               <SettingsButton title={loc.depin.server_change} icon="dns" onPress={openServer} testID="DepinServerChange" />

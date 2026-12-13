@@ -12,10 +12,8 @@ class WalletDetailsInterfaceController: WKInterfaceController {
   static let identifier = "WalletDetailsInterfaceController"
   @IBOutlet weak var walletBasicsGroup: WKInterfaceGroup!
   @IBOutlet weak var walletBalanceLabel: WKInterfaceLabel!
-  @IBOutlet weak var createInvoiceButton: WKInterfaceButton!
   @IBOutlet weak var walletNameLabel: WKInterfaceLabel!
   @IBOutlet weak var receiveButton: WKInterfaceButton!
-  @IBOutlet weak var viewXPubButton: WKInterfaceButton!
   @IBOutlet weak var noTransactionsLabel: WKInterfaceLabel!
   @IBOutlet weak var transactionsTable: WKInterfaceTable!
   
@@ -29,8 +27,10 @@ class WalletDetailsInterfaceController: WKInterfaceController {
   }
   
   private func loadWalletDetails(identifier: UUID) {
-    let index = WatchDataSource.shared.wallets.firstIndex(where: { $0.id == identifier }) ?? 0
-    let wallet = WatchDataSource.shared.wallets[index]
+    guard let wallet = WatchDataSource.shared.wallets.first(where: { $0.id == identifier }) else {
+      pop()
+      return
+    }
     self.wallet = wallet
     updateWalletUI(wallet: wallet)
     updateTransactionsTable(forWallet: wallet)
@@ -38,18 +38,10 @@ class WalletDetailsInterfaceController: WKInterfaceController {
   
   private func updateWalletUI(wallet: Wallet) {
     walletBalanceLabel.setHidden(wallet.hideBalance)
-    walletBalanceLabel.setText(wallet.hideBalance ? "" : wallet.balance)
+    walletBalanceLabel.setText(wallet.hideBalance ? "" : wallet.formattedBalance)
     walletNameLabel.setText(wallet.label)
-//    walletBasicsGroup.setBackgroundImageNamed(WalletGradient(rawValue: wallet.type)?)
     
-    let isLightningWallet = wallet.type == .lightningCustodianWallet
-    createInvoiceButton.setHidden(!isLightningWallet)
     receiveButton.setHidden(wallet.receiveAddress.isEmpty)
-    viewXPubButton.setHidden(!isXPubAvailable(wallet: wallet))
-  }
-  
-  private func isXPubAvailable(wallet: Wallet) -> Bool {
-    return (wallet.type != .lightningCustodianWallet) && !(wallet.xpub).isEmpty
   }
   
   private func updateTransactionsTable(forWallet wallet: Wallet) {
@@ -97,32 +89,13 @@ class WalletDetailsInterfaceController: WKInterfaceController {
     }
   }
   
-  @IBAction func viewXPubMenuItemTapped() {
-    guard let xpub = wallet?.xpub else {
-      return
-    }
-    presentController(withName: ViewQRCodefaceController.identifier, context: xpub)
-  }
-  
   override func willActivate() {
     super.willActivate()
     guard let wallet = wallet else { return }
     updateTransactionsTable(forWallet: wallet)
   }
   
-  @IBAction func receiveMenuItemTapped() {
-    guard let wallet = wallet else { return }
-    presentController(withName: ReceivePageInterfaceController.identifier, context: (wallet, ReceiveMethod.Onchain))
-  }
-  
-  @IBAction func createInvoiceTapped() {
-    guard let wallet = wallet else { return }
-    pushController(withName: ReceiveInterfaceController.identifier, context: (wallet.id, ReceiveMethod.CreateInvoice))
-  }
-  
   override func contextForSegue(withIdentifier segueIdentifier: String) -> Any? {
-    guard let wallet = wallet else { return nil }
-    return (wallet.id, ReceiveMethod.Onchain)
+    return wallet?.receiveAddress
   }
-  
 }

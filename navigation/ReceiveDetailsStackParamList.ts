@@ -1,18 +1,20 @@
+import type { XnaUnit } from '../models/xnaUnits';
+
+export type ReceiveRequest = {
+  label: string;
+  amount: string;
+  unit: XnaUnit;
+  /** Snapshot the conversion so the displayed amount always matches the QR. */
+  xna?: string;
+};
+
 export type ReceiveDetailsStackParamList = {
   ReceiveDetails: {
     walletID?: string;
     address?: string;
-    customLabel?: string;
-    customAmount?: string;
-    customUnit?: import('../models/xnaUnits').XnaUnit;
-    bip21encoded?: string;
-    isCustom?: boolean;
+    request?: ReceiveRequest;
   };
   ReceiveCustomAmount: {
-    address: string;
-    currentLabel?: string;
-    currentAmount?: string;
-    currentUnit?: import('../models/xnaUnits').XnaUnit;
-    preferredUnit?: import('../models/xnaUnits').XnaUnit;
+    request?: ReceiveRequest;
   };
 };

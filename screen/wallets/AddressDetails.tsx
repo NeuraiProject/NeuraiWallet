@@ -19,7 +19,7 @@ import { XNAToLocalCurrency } from '../../blue_modules/currency';
 import triggerHapticFeedback, { HapticFeedbackTypes } from '../../blue_modules/hapticFeedback';
 import { isTestnetChain } from '../../blue_modules/neurai/networkConfig';
 import { SILENT_PAYMENT_ACCENT, silentPaymentTint } from '../../blue_modules/neurai/silentPayments';
-import DeeplinkSchemaMatch from '../../class/deeplink-schema-match';
+import { encodeNeuraiPaymentUri } from '../../class/neurai-uri-match';
 import { isNeuraiWallet } from '../../class/wallets/is-neurai-wallet';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
 import presentAlert, { AlertType } from '../../components/Alert';
@@ -113,11 +113,8 @@ const AddressDetails: React.FC = () => {
   const [silentLoading, setSilentLoading] = useState(false);
   const silentShown = showSilent && silentCode.length > 0;
 
-  const uri = useMemo(
-    () => DeeplinkSchemaMatch.bip21encode(address, amountValue ? { amount: amountValue } : undefined, 'xna'),
-    [address, amountValue],
-  );
-  const qrValue = silentShown ? DeeplinkSchemaMatch.bip21encode(silentCode, undefined, 'xna') : uri;
+  const uri = useMemo(() => encodeNeuraiPaymentUri({ address, amount: amountValue }), [address, amountValue]);
+  const qrValue = silentShown ? encodeNeuraiPaymentUri({ address: silentCode }) : uri;
   const shownText = silentShown ? silentCode : address;
   const qrSize = Math.max(160, Math.min(width - QR_SIDE_ROOM * 2, MAX_QR_SIZE));
 

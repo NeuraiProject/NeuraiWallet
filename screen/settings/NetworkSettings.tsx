@@ -9,7 +9,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import dayjs from 'dayjs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { CHAIN_PARAMS, getWssUrlOverride, loadOverrides, NeuraiNetwork } from '../../blue_modules/neurai';
+import { CHAIN_PARAMS, getElectrumUrlOverride, getWssUrlOverride, loadOverrides, NeuraiNetwork } from '../../blue_modules/neurai';
 import { isNotificationsEnabled } from '../../blue_modules/notifications';
 import Icon from '../../components/Icon';
 import {
@@ -32,7 +32,6 @@ const DEFAULT_URLS: Record<NeuraiNetwork, string> = {
 };
 const networkName = (network: NeuraiNetwork): string =>
   network === 'mainnet' ? loc.wallets.neurai_network_mainnet : loc.wallets.neurai_network_testnet;
-const stripPort = (url: string): string => url.replace(/:\d+(?=\/|$)/, '');
 
 /** Re-renders every few seconds so "Checked … ago" stays true. */
 function useNow(intervalMs: number): number {
@@ -92,8 +91,8 @@ const NetworkSettings: React.FC = () => {
         .then(() => {
           if (alive) {
             setUrls({
-              mainnet: getWssUrlOverride('mainnet') ?? DEFAULT_URLS.mainnet,
-              testnet: getWssUrlOverride('testnet') ?? DEFAULT_URLS.testnet,
+              mainnet: getElectrumUrlOverride('mainnet') ?? getWssUrlOverride('mainnet') ?? DEFAULT_URLS.mainnet,
+              testnet: getElectrumUrlOverride('testnet') ?? getWssUrlOverride('testnet') ?? DEFAULT_URLS.testnet,
             });
           }
         })
@@ -158,7 +157,7 @@ const NetworkSettings: React.FC = () => {
                   onPress={() => navigation.navigate('NeuraiBackendEdit', { network })}
                   accessibilityRole="button"
                   accessibilityLabel={String(loc.formatString(loc.settings.network_server_edit, { network: networkName(network) }))}
-                  accessibilityHint={stripPort(urls[network])}
+                  accessibilityHint={urls[network]}
                   testID={network === 'mainnet' ? 'NeuraiBackendMainnet' : 'NeuraiBackendTestnet'}
                   style={({ pressed }) => [
                     styles.serverRow,
@@ -169,10 +168,12 @@ const NetworkSettings: React.FC = () => {
                   <View style={styles.texts}>
                     <View style={styles.serverLabelRow}>
                       <Text style={[styles.serverLabel, { color: p.mutedOnCard }]}>{networkName(network)}</Text>
-                      {isCustom && <SettingsBadge label={loc.settings.network_server_custom} />}
+                      {isCustom && (
+                        <SettingsBadge label={getElectrumUrlOverride(network) ? 'Electrum' : loc.settings.network_server_custom} />
+                      )}
                     </View>
                     <Text style={[styles.serverUrl, { color: p.ink }]} numberOfLines={1} ellipsizeMode="middle">
-                      {stripPort(urls[network])}
+                      {urls[network]}
                     </Text>
                   </View>
                   <View style={[styles.editButton, { backgroundColor: p.ground }]}>

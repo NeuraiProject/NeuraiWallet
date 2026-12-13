@@ -1,4 +1,6 @@
 import assert from 'assert';
+import { UR, UREncoder } from '@ngraveio/bc-ur';
+import { encodeUR } from '../../blue_modules/bc-ur/dist/encodeUR';
 import { joinQRs, splitQRs } from '../../blue_modules/bbqr/main';
 import { base64ToUint8Array, uint8ArrayToBase64, uint8ArrayToString } from '../../blue_modules/uint8array-extras';
 import * as bitcoin from 'bitcoinjs-lib';
@@ -96,6 +98,27 @@ describe('bbqr tests', () => {
 });
 
 describe('BlueURDecoder', () => {
+  const request = 'xna:NX7syqGJzweY57vW2K1D9G3kn8DXSq9Azc?amount=0.00000001';
+  it.each([20, 200])('decodes both UR versions at fragment size %i', size => {
+    const bytes = Buffer.from(request);
+    const v1 = encodeUR(bytes.toString('hex'), size);
+    const v2 = new UREncoder(UR.fromBuffer(bytes), size).encodeWhole();
+    for (const parts of [v1, v2]) {
+      const decoder = new BlueURDecoder();
+      for (const part of parts.reverse()) decoder.receivePart(part);
+      expect(decoder.isComplete()).toBeTruthy();
+      expect(decoder.toString()).toBe(request);
+    }
+  });
+
+  it('counts each BBQr part once and rejects mixed sequences', () => {
+    const decoder = new BlueURDecoder();
+    decoder.receivePart(walletExportParts[0]);
+    decoder.receivePart(walletExportParts[0]);
+    expect(decoder.estimatedPercentComplete()).toBe(1 / walletExportParts.length);
+    expect(() => decoder.receivePart('B$2J0201DATA')).toThrow();
+  });
+
   it('can import wallet descriptor from coldcard q', async () => {
     const decoderPartial = new BlueURDecoder();
     decoderPartial.receivePart(walletExportParts[0]);

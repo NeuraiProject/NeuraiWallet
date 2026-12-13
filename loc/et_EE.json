@@ -6,42 +6,14 @@
     "discard_changes": "Loobu muudatustest?",
     "enter_password": "Sisesta parool",
     "never": "Mitte kunagi",
-    "of": "{number} {total}-st",
     "ok": "OK",
     "storage_is_encrypted": "Sinu hoidla on krüpteeritud. Dekrüpteerimiseks on vajalik sisestada parool.",
-    "yes": "Jah",
-    "no": "Ei",
-    "seed": "Seeme",
-    "success": "Toiming õnnestus",
-    "wallet_key": "Rahakoti võti"
-  },
-  "azteco": {
-    "codeIs": "Sinu vautšeri kood on",
-    "errorBeforeRefeem": "Enne lunastamist on vajalik lisada uus Bitcoini rahakott.",
-    "errorSomething": "Midagi läks valesti. Kas see vautšer on endiselt kehtiv?",
-    "redeem": "Lunasta rahakotti.",
-    "redeemButton": "Lunasta",
-    "success": "Toiming õnnestus",
-    "title": "Lunasta Azte.co vautšer"
-  },
-  "entropy": {
-    "save": "Salvesta",
-    "title": "Entroopia",
-    "undo": "Tühista muudatus"
+    "yes": "Jah"
   },
   "errors": {
-    "broadcast": "Ülekanne nurjus.",
-    "error": "Viga",
-    "network": "Võrgu viga"
-  },
-  "send": {
-    "broadcastError": "Viga",
-    "create_to": "Sihtkoht"
+    "error": "Viga"
   },
   "settings": {
     "save": "Salvesta"
-  },
-  "wallets": {
-    "add_entropy": "Entroopia"
   }
 }

@@ -10,18 +10,14 @@
  * - `neuraiwallet://connect?uri=<nc:…>` — the same pairing arriving as a deep
  *   link, when the site and the wallet are on the same phone.
  * - `xna:<address>?amount=…` — a BIP21 payment request.
- *
- * The Bitcoin-era schemes (`bitcoin:`, `blue:`, `bluewallet:`) are still
- * accepted and handed to the legacy matcher, so links already in the wild keep
- * working; they are logged as deprecated and will be dropped in a later
- * release.
  */
 
 import { isPairingUri, parsePairingUri } from '@neuraiproject/neurai-connect-core';
-import DeeplinkSchemaMatch from './deeplink-schema-match';
 
 /** A navigation target: the screen name and, when it needs them, its params. */
-export type NeuraiUriRoute = [string, (Record<string, unknown> | undefined)?];
+export type NeuraiUriRoute =
+  | ['ConnectPair', { uri: string }]
+  | ['DetailViewStackScreensStack', { screen: 'ReceiveDetails'; params: { walletID: string } }];
 
 export interface NeuraiPaymentUri {
   address: string;
@@ -34,6 +30,8 @@ export interface NeuraiPaymentUri {
  * Actions the caller supplies for URIs a `[screen, params]` route cannot express.
  */
 export interface NeuraiUriHandlers {
+  /** The iOS widget opens Receive on the first wallet. */
+  receiveWalletID?: string;
   /**
    * Opens an `xna:` payment request. Sending needs a wallet to spend from, and
    * choosing one takes a callback that a route cannot carry, so the navigation
@@ -64,50 +62,45 @@ export function connectUriFrom(value: string): string | undefined {
   }
 }
 
+// Keep the decimal string intact, including amounts beyond Number's exact range.
+export function encodeNeuraiPaymentUri({ address, amount, label, message }: NeuraiPaymentUri): string {
+  const params: string[] = [];
+  if (amount && /[1-9]/.test(amount)) params.push(`amount=${encodeURIComponent(amount)}`);
+  if (label?.trim()) params.push(`label=${encodeURIComponent(label)}`);
+  if (message?.trim()) params.push(`message=${encodeURIComponent(message)}`);
+  return `xna:${address}${params.length ? '?' + params.join('&') : ''}`;
+}
+
 /** Parses `xna:<address>?amount=…`, or returns undefined when it is not a Neurai payment URI. */
 export function parseNeuraiPaymentUri(value: string): NeuraiPaymentUri | undefined {
   const trimmed = (value ?? '').trim();
   if (!trimmed.toLowerCase().startsWith('xna:')) return undefined;
   const withoutScheme = trimmed.slice(4).replace(/^\/\//, '');
-  const [addressPart, queryPart] = withoutScheme.split('?', 2);
-  if (!addressPart) return undefined;
-  const result: NeuraiPaymentUri = { address: addressPart };
-  if (queryPart) {
-    for (const pair of queryPart.split('&')) {
-      const [rawKey, rawValue] = pair.split('=', 2);
-      if (!rawKey || rawValue === undefined) continue;
-      const value_ = decodeURIComponent(rawValue);
-      if (rawKey === 'amount') result.amount = value_;
-      else if (rawKey === 'label') result.label = value_;
-      else if (rawKey === 'message') result.message = value_;
+  const separator = withoutScheme.indexOf('?');
+  const address = separator < 0 ? withoutScheme : withoutScheme.slice(0, separator);
+  if (!address) return undefined;
+  const result: NeuraiPaymentUri = { address };
+  if (separator < 0) return result;
+  for (const pair of withoutScheme.slice(separator + 1).split('&')) {
+    const equals = pair.indexOf('=');
+    if (equals < 1) continue;
+    const key = pair.slice(0, equals);
+    if (key !== 'amount' && key !== 'label' && key !== 'message') continue;
+    try {
+      result[key] = decodeURIComponent(pair.slice(equals + 1));
+    } catch {
+      return undefined;
     }
   }
   return result;
-}
-
-/** True for the Bitcoin-era schemes this fork still accepts as deprecated aliases. */
-export function isLegacyScheme(value: string): boolean {
-  return DeeplinkSchemaMatch.hasSchema(value);
 }
 
 const NeuraiUriMatch = {
   isConnectUri,
   connectUriFrom,
   parseNeuraiPaymentUri,
-  isLegacyScheme,
 
-  /**
-   * Resolves a scanned or opened string to a navigation route.
-   *
-   * Neurai URIs are answered here; anything else is passed to the legacy
-   * matcher, which handles Bitcoin-era links and bare addresses.
-   */
-  navigationRouteFor(
-    event: { url: string },
-    completionHandler: (route: NeuraiUriRoute) => void,
-    context?: Parameters<typeof DeeplinkSchemaMatch.navigationRouteFor>[2],
-    handlers?: NeuraiUriHandlers,
-  ): void {
+  navigationRouteFor(event: { url: string }, completionHandler: (route: NeuraiUriRoute) => void, handlers?: NeuraiUriHandlers): void {
     const url = event?.url;
     if (typeof url !== 'string' || url.trim().length === 0) return;
 
@@ -137,15 +130,17 @@ const NeuraiUriMatch = {
       handlers.onPayment(payment);
       return;
     }
-    // It says `xna:` but carries no address. Like a malformed `nc:`, it is ours
-    // and it is broken, so it is reported rather than handed to a matcher that
-    // does not know the scheme and would drop it without a word.
     if (trimmed.toLowerCase().startsWith('xna:')) throw new Error('this Neurai payment link is not valid');
 
-    if (isLegacyScheme(url)) {
-      console.warn('[neurai-uri] deprecated Bitcoin-era link opened the wallet:', url.split(':')[0]);
+    // Installed widgets from older versions may still send the original scheme.
+    const widget = /^(?:neuraiwallet|bluewallet):\/\/widget\?action=open(Receive|Send)$/i.exec(trimmed);
+    if (!widget) return;
+    if (widget[1].toLowerCase() === 'send') {
+      // The widget has no recipient. Reuse the normal spending-wallet chooser.
+      handlers?.onPayment?.({ address: '' });
+    } else if (handlers?.receiveWalletID) {
+      completionHandler(['DetailViewStackScreensStack', { screen: 'ReceiveDetails', params: { walletID: handlers.receiveWalletID } }]);
     }
-    DeeplinkSchemaMatch.navigationRouteFor(event, completionHandler as never, context);
   },
 };
 

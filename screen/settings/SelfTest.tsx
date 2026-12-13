@@ -3,9 +3,7 @@
  *
  * Runs a small battery of checks:
  *   1. Offline: HD and PQ testnet address derivation against a known mnemonic.
- *   2. Online: WSS reachability against the testnet wallet-services backend
- *      (mainnet WSS is gated by `MAINNET_BACKEND_DISABLED` so we exercise the
- *      live one).
+ *   2. Online: Reachability of the selected testnet backend.
  */
 import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
@@ -18,7 +16,7 @@ import loc from '../../loc';
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
 import { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
-import { createDefaultWssBackend } from '../../blue_modules/neurai';
+import { createDefaultBackend, loadOverrides } from '../../blue_modules/neurai';
 
 const KNOWN_MNEMONIC = 'result pact model attract result puzzle final boss private educate luggage era';
 
@@ -32,9 +30,9 @@ interface Step {
 const initialSteps: Step[] = [
   { label: 'HD testnet address derivation', status: 'pending' },
   { label: 'PQ testnet address derivation', status: 'pending' },
-  { label: 'WSS reachability (testnet, legacy)', status: 'pending' },
-  { label: 'WSS reachability (testnet, pq)', status: 'pending' },
-  { label: 'WSS tip height (testnet, legacy)', status: 'pending' },
+  { label: 'Server reachability (testnet, legacy)', status: 'pending' },
+  { label: 'Server reachability (testnet, pq)', status: 'pending' },
+  { label: 'Server tip height (testnet, legacy)', status: 'pending' },
   { label: 'ECDSA testnet address derivation', status: 'pending' },
 ];
 
@@ -89,26 +87,24 @@ const SelfTest: React.FC = () => {
       return addr;
     });
 
-    await runStep(2, async () => {
-      const backend = createDefaultWssBackend('testnet', 'legacy');
-      const ok = await backend.ping();
-      if (!ok) throw new Error('ping returned false');
-      return 'ok';
-    });
-
-    await runStep(3, async () => {
-      const backend = createDefaultWssBackend('testnet', 'pq');
-      const ok = await backend.ping();
-      if (!ok) throw new Error('ping returned false');
-      return 'ok';
-    });
-
-    await runStep(4, async () => {
-      const backend = createDefaultWssBackend('testnet', 'legacy');
-      const height = await backend.getTipHeight();
-      if (!Number.isFinite(height) || height <= 0) throw new Error(`bad tip height: ${height}`);
-      return `height ${height}`;
-    });
+    const check = async (kind: 'legacy' | 'pq', readTip = false) => {
+      await loadOverrides();
+      const backend = createDefaultBackend('testnet', kind);
+      try {
+        if (readTip) {
+          const height = await backend.getTipHeight();
+          if (!Number.isFinite(height) || height <= 0) throw new Error(`bad tip height: ${height}`);
+          return `height ${height}`;
+        }
+        if (!(await backend.ping())) throw new Error('ping returned false');
+        return 'ok';
+      } finally {
+        backend.disconnect?.();
+      }
+    };
+    await runStep(2, () => check('legacy'));
+    await runStep(3, () => check('pq'));
+    await runStep(4, () => check('legacy', true));
 
     await runStep(5, async () => {
       const ecdsa = NeuraiECDSAWallet.forNetwork('testnet', KNOWN_MNEMONIC);
@@ -124,7 +120,7 @@ const SelfTest: React.FC = () => {
     <SettingsScrollView>
       <SettingsCard>
         <View style={styles.card}>
-          <BlueText>Runs offline assertions and live WSS checks against testnet wallet-services.</BlueText>
+          <BlueText>Runs offline assertions and live checks against the selected testnet server.</BlueText>
           <BlueSpacing20 />
           {running ? <ActivityIndicator /> : <Button title={loc.settings.selfTest} onPress={run} />}
           <BlueSpacing20 />

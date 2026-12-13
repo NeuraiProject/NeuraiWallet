@@ -1,18 +1,11 @@
 #!/bin/bash
 
+# Examples from the public test fixtures. Use a testnet wallet.
+address="tAc2uWDixKv5UwTFnZdzJ3yVo89SSrExES"
 deepLinks=(
-  "bitcoin:12eQ9m4sgAwTSQoNXkRABKhCXCsjm2jdVG"
-  "bitcoin:bc1qh6tf004ty7z7un2v5ntu4mkf630545gvhs45u7?amount=666&label=Yo"
-  "BITCOIN:BC1Q3RL0MKYK0ZRTXFMQN9WPCD3GNAZ00YV9YP0HXE"
-  "bluewallet:bitcoin:12eQ9m4sgAwTSQoNXkRABKhCXCsjm2jdVG"
-  "lightning:lnbc10u1pwjqwkkpp5vlc3tttdzhpk9fwzkkue0sf2pumtza7qyw9vucxyyeh0yaqq66yqdq5f38z6mmwd3ujqar9wd6qcqzpgxq97zvuqrzjqvgptfurj3528snx6e3dtwepafxw5fpzdymw9pj20jj09sunnqmwqz9hx5qqtmgqqqqqqqlgqqqqqqgqjq5duu3fs9xq9vn89qk3ezwpygecu4p3n69wm3tnl28rpgn2gmk5hjaznemw0gy32wrslpn3g24khcgnpua9q04fttm2y8pnhmhhc2gncplz0zde"
-  "bluewallet:lightning:lnbc10u1pwjqwkkpp5vlc3tttdzhpk9fwzkkue0sf2pumtza7qyw9vucxyyeh0yaqq66yqdq5f38z6mmwd3ujqar9wd6qcqzpgxq97zvuqrzjqvgptfurj3528snx6e3dtwepafxw5fpzdymw9pj20jj09sunnqmwqz9hx5qqtmgqqqqqqqlgqqqqqqgqjq5duu3fs9xq9vn89qk3ezwpygecu4p3n69wm3tnl28rpgn2gmk5hjaznemw0gy32wrslpn3g24khcgnpua9q04fttm2y8pnhmhhc2gncplz0zde"
-  "https://azte.co/?c1=3062&c2=2586&c3=5053&c4=5261"
-  "https://azte.co/redeem?code=1111222233334444"
-  "bluewallet:setelectrumserver?server=electrum1.bluewallet.io%3A443%3As"
-  "bluewallet:setlndhuburl?url=https%3A%2F%2Flndhub.herokuapp.com"
-  "lnaddress@zbd.gg"
-  "zpub6rFDtF1nuXZ9PUL4XzKURh3vJBW6Kj6TUrYL4qPtFNtDXtcTVfiqjQDyrZNwjwzt5HS14qdqo3Co2282Lv3Re6Y5wFZxAVuMEpeygnnDwfx"
+  "xna:$address"
+  "xna:$address?amount=0.00000001&label=Test%20payment"
+  "xna:$address?label=Neurai"
 )
 
 testOptions=("Send" "Notification")
@@ -55,13 +48,8 @@ select_test_type() {
 }
 select_test_type
 
-# For Notification mode, use only three bare bitcoin addresses
 if [[ "$TEST_TYPE" == "Notification" ]]; then
-  deepLinks=(
-    "12eQ9m4sgAwTSQoNXkRABKhCXCsjm2jdVG"
-    "bc1qh6tf004ty7z7un2v5ntu4mkf630545gvhs45u7"
-    "BC1Q3RL0MKYK0ZRTXFMQN9WPCD3GNAZ00YV9YP0HXE"
-  )
+  deepLinks=("$address")
 fi
 
 select_option() {
@@ -125,7 +113,7 @@ while IFS= read -r line; do
       ios_sims+=("$name|$osVersion|$udid")
     fi
   fi
-done < <(xcrun simctl list devices)
+done < <(if command -v xcrun >/dev/null; then xcrun simctl list devices; fi)
 
 # Enumerate running Android emulators with OS versions
 android_ids=($(adb devices | grep "device$" | awk '{print $1}'))
@@ -172,7 +160,7 @@ select device in "${devices[@]}"; do
   "aps": {
     "alert": {
       "title": "Transaction Received",
-      "body": "You received 2000 satoshis to your address.",
+      "body": "You received 0.00002 XNA.",
       "action": "View Transaction"
     },
     "sound": "default",
@@ -206,7 +194,7 @@ JSON
     echo -e "\nSending deep link to Android emulator: $selectedLink\n"
     # Strip version info to get the emulator device ID
     emuId="${dev%% *}"
-    adb -s "$emuId" shell am start -a android.intent.action.VIEW -d "$selectedLink"
+    adb -s "$emuId" shell am start -a android.intent.action.VIEW -d "'$selectedLink'"
   fi
   break
 done

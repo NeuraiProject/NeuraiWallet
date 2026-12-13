@@ -1,0 +1,34 @@
+diff --git a/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java b/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java
+--- a/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java
++++ b/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java
+@@ -42,12 +42,6 @@
+     public void connect(Context context, String address, final Integer port, ReadableMap options, Network network, ReadableMap tlsOptions) throws IOException, GeneralSecurityException {
+         if (socket != null) throw new IOException("Already connected");
+-        if (tlsOptions != null) {
+-            SSLSocketFactory ssf = getSSLSocketFactory(context, tlsOptions);
+-            socket = ssf.createSocket();
+-            ((SSLSocket) socket).setUseClientMode(true);
+-        } else {
+-            socket = new Socket();
+-        }
++        socket = new Socket();
+         // Get the addresses
+         final String localAddress = options.hasKey("localAddress") ? options.getString("localAddress") : "0.0.0.0";
+         final InetAddress localInetAddress = InetAddress.getByName(localAddress);
+@@ -69,4 +63,15 @@
+         socket.connect(new InetSocketAddress(remoteInetAddress, port), connectTimeout);
+-        if (socket instanceof SSLSocket) ((SSLSocket) socket).startHandshake();
++        if (tlsOptions != null) {
++            // Give TLS the requested DNS name for SNI and certificate hostname verification.
++            SSLSocketFactory factory = getSSLSocketFactory(context, tlsOptions);
++            SSLSocket tls = (SSLSocket) factory.createSocket(socket, address, port, true);
++            socket = tls;
++            javax.net.ssl.SSLParameters params = tls.getSSLParameters();
++            params.setEndpointIdentificationAlgorithm("HTTPS");
++            tls.setSSLParameters(params);
++            tls.setSoTimeout(connectTimeout);
++            tls.startHandshake();
++            tls.setSoTimeout(0);
++        }
+         startListening();
+     }

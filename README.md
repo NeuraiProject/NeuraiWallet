@@ -95,9 +95,36 @@ ECDSA and PQ wallets can only be created on testnet for now: the node accepts wi
 outputs only where those families are active, so the mainnet options stay disabled until then.
 ECDSA wallets use ordinary compressed secp256k1 keys. DePIN chat supports Legacy and strict ECDSA identities in both pool modes, and strict PQ identities (testnet) in the post-quantum mode.
 
-Balances, history, UTXOs and broadcast go through `neurai-wallet-services` over WSS by default
-(`blue_modules/neurai/WssBackend.ts`), with a JSON-RPC backend as an explicit fallback
-(`RpcBackend.ts`). Both endpoints can be overridden per network from Settings → Network.
+### Wallet servers
+
+The default is `neurai-wallet-services` over WSS. To use
+[Electrum for Neurai](https://github.com/NeuraiProject/electrum-neurai), open
+**Settings → Network**, select mainnet or testnet, then select **Electrum**.
+Choose a preset or enter the URL of an Electrum server. The wallet verifies the protocol,
+genesis hash and response to a tip and ping request before saving an Electrum endpoint.
+It checks the chain again on every connection before sending script hashes or transactions.
+
+| Neurai server | Electrum over WebSocket | Electrum over TLS |
+| --- | --- | --- |
+| Mainnet 1 | `wss://electrumx1.neurai.top:50004` | `ssl://electrumx1.neurai.top:50002` |
+| Mainnet 2 | `wss://electrumx2.neurai.top:40004` | `ssl://electrumx2.neurai.top:40002` |
+| Mainnet 3 | `wss://electrumx3.neurai.top:30004` | `ssl://electrumx3.neurai.top:30002` |
+| Testnet | Enter your own endpoint | `ssl://electrumx-testnet1.neurai.top:60002` |
+
+The [mainnet list](https://github.com/NeuraiProject/electrum-neurai/blob/HEAD/electrum/servers.json)
+and [testnet list](https://github.com/NeuraiProject/electrum-neurai/blob/HEAD/electrum/servers_testnet.json)
+publish the TLS endpoints. The mainnet servers advertise the WSS ports via `server.features`.
+Availability can change. If a check fails, the saved settings stay in effect.
+
+`ElectrumBackend` supports XNA and token balances, history, unspent outputs, subscriptions
+and transaction broadcast. It verifies transaction identifiers and checks the value and script
+of each input against the funding transaction. The wallet relies on the server for chain status
+and the completeness of its history. A server can associate the script hashes it receives.
+
+The wallet only contacts the selected service for wallet queries. Private C7 operations,
+silent payment scanning and operations that need full-node policy checks require Wallet Services.
+To use DePIN with Electrum, select a separate Wallet Services endpoint in DePIN settings.
+The Neurai Connect relay is configured independently.
 
 ## DePIN messaging
 
@@ -243,11 +270,14 @@ npm run unit         # jest, every tests/unit/*.test.* file
 npm run integration  # jest tests/integration (a local server, runs offline)
 ```
 
-The unit suite is the one to run while working; it is self-contained and mocks the native
+The unit suite runs independently and mocks the native
 modules in `tests/setup.js`. Storage tests use `tests/unit/helpers/storage-double.ts`, which
-simulates the secure store and the Realm backup with their failure modes. No test needs
-secrets or a live network. End-to-end tests use Detox on Android; the inherited specs under
-`tests/e2e/` still target removed Bitcoin flows:
+simulates the secure store and the Realm backup with their failure modes. Unit and integration
+tests run offline without secrets.
+
+The Detox smoke tests under `tests/e2e/` use a fresh emulator profile. They open the import form, check both
+Neurai networks and search the currency list. The network screen may contact the configured
+servers. The tests do not require a successful connection.
 
 ```bash
 npm run e2e:debug         # build a debug APK if needed, then run the e2e suite

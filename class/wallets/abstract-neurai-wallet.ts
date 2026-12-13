@@ -3,8 +3,7 @@
  *
  * Wraps `@neuraiproject/neurai-jswallet` (key derivation, address scanning,
  * transaction building) and delegates all network access to a `NeuraiBackend`
- * (RPC today, ElectrumX in the future). Subclasses fix the chain kind
- * (`legacy` ECDSA vs `pq` ML-DSA-44).
+ * over WSS or RPC.
  *
  * Persistence shape: extends `AbstractWallet` so `class/blue-app.ts` keeps
  * deserializing wallets via `fromJson` without changes. The engine and
@@ -17,7 +16,7 @@ import NeuraiJsWallet from '@neuraiproject/neurai-jswallet';
 import NeuraiKey, { type HDKey } from '@neuraiproject/neurai-key';
 import { getHistory } from '@neuraiproject/neurai-history-list';
 import { parseRawSats, parseMoneySats, satsToXna, amountFromInput, xnaToSats } from '../../blue_modules/neurai/amounts';
-import type { AddressDelta } from '../../blue_modules/neurai/NeuraiBackend';
+import type { AddressChangedEvent, AddressDelta } from '../../blue_modules/neurai/NeuraiBackend';
 import {
   computeTxid,
   createPaymentTransaction,
@@ -53,7 +52,6 @@ import {
   kindOfChain,
   type NeuraiBackend,
 } from '../../blue_modules/neurai';
-import type { AddressChangedEvent } from '../../blue_modules/neurai/WssBackend';
 import { walletIdV2 } from './wallet-id';
 import { emitWalletChanged } from '../../blue_modules/neurai/eventBus';
 import { LOCAL_FEE_RATE_RPC, LOCAL_FEE_RATE_XNA_PER_KB } from '../../blue_modules/neurai/feePolicy';
@@ -72,7 +70,7 @@ import { accountXpub, type ConnectAccountXpub } from '../../blue_modules/neurai/
 import { getAssetType, type NeuraiHeldAsset } from '../../blue_modules/neurai/assetUtils';
 import { AbstractWallet } from './abstract-wallet';
 import { chainedSendState, normalizeChainedSends, type ChainedSend, type ChainedSendState } from '../../blue_modules/neurai/chainedSends';
-import { Transaction, Utxo } from './types';
+import { Transaction } from './types';
 import {
   PENDING_TX_TTL_MS,
   historyItemToTransaction,
@@ -451,7 +449,7 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
   private _enginePromise: Promise<NeuraiEngine> | null;
   private _backend: NeuraiBackend | null;
   /** Disposer for the backend's address.changed listener, if the active
-   * backend supports push (only WssBackend does today). */
+   * backend supports push. */
   private _unsubscribeBackendPush: (() => void) | null;
   /** Coalesce burst pushes so a block touching many outputs runs one refetch. */
   private _pushFetchInFlight: boolean;
@@ -548,13 +546,9 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     if (network === this.network) return;
     this._enforceChainKind(network);
     this.network = network;
-    if (this._unsubscribeBackendPush) {
-      this._unsubscribeBackendPush();
-      this._unsubscribeBackendPush = null;
-    }
+    this.resetBackend();
     this._engine = null;
     this._enginePromise = null;
-    this._backend = null;
     this._forgetAddresses();
     this.balance = 0n;
     this.unconfirmed_balance = 0n;
@@ -705,10 +699,19 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     return engine;
   }
 
+  /** Preserve the address window for the next subscription, including derived change addresses. */
+  resetBackend(): void {
+    this._unsubscribeBackendPush?.();
+    this._unsubscribeBackendPush = null;
+    this._backend?.disconnect?.();
+    this._backend = null;
+  }
+
   setBackend(backend: NeuraiBackend): void {
     if (backend.chain !== this.network) {
       throw new Error(`Backend chain ${backend.chain} does not match wallet network ${this.network}`);
     }
+    if (this._backend !== backend) this.resetBackend();
     this._backend = backend;
     this._seedBackendStatuses();
     this._wireBackendPushHandler();
@@ -733,38 +736,19 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     return this._backend;
   }
 
-  /**
-   * Seed the WSS backend's per-address status cache from disk so the first
-   * `subscribe.bulk` after app cold start can suppress refetches when
-   * nothing changed while the app was closed. No-op for backends that don't
-   * implement the push protocol (RPC, ElectrumX stub).
-   */
+  /** Keep subscription status across restarts to avoid refetching unchanged addresses. */
   private _seedBackendStatuses(): void {
-    if (!this._backend) return;
-    const seed = (this._backend as { seedKnownStatuses?: (s: Record<string, string>) => void }).seedKnownStatuses;
-    if (typeof seed === 'function' && this._addressStatus) {
-      seed.call(this._backend, this._addressStatus);
-    }
+    this._backend?.seedKnownStatuses?.(this._addressStatus);
   }
 
-  /**
-   * Snapshot the backend's current per-address status cache back onto the
-   * wallet for persistence. Called after the wallet has just re-fetched
-   * (post-push or post-pull-to-refresh) so the next session can pick up
-   * where this one left off. Best-effort — silently no-op for non-WSS
-   * backends.
-   */
   private _persistBackendStatuses(): void {
-    if (!this._backend) return;
-    const get = (this._backend as { getKnownStatuses?: () => Record<string, string> }).getKnownStatuses;
-    if (typeof get !== 'function') return;
-    const snapshot = get.call(this._backend);
-    if (snapshot && typeof snapshot === 'object') this._addressStatus = snapshot;
+    const snapshot = this._backend?.getKnownStatuses?.();
+    if (snapshot) this._addressStatus = snapshot;
   }
 
   /**
    * Lightweight "I am here" handshake for use on screen focus: connects to
-   * the WSS backend (if not already) and subscribes the wallet's addresses
+   * the selected backend and subscribes the wallet's addresses
    * so the server starts pushing address.changed events. Does NOT trigger
    * any balance/history fetch on its own — the subscribe.bulk response is
    * compared against the persisted status cache by the backend, and a
@@ -781,14 +765,10 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
   async ensureBackendConnected(options?: { reconnect?: boolean }): Promise<void> {
     const backend = this.getBackend();
     if (options?.reconnect) {
-      await (backend as { resumeConnection?: () => Promise<void> }).resumeConnection?.();
+      await backend.resumeConnection?.();
     }
-    // Skip entirely if the active backend has no push protocol (the
-    // DisabledBackend mainnet stub, RpcBackend fallback, ElectrumX stub):
-    // there's nothing to subscribe to, and creating the engine just to learn
-    // there's nothing to do can cost 2+ seconds of blocked JS thread.
-    const supportsPush = typeof (backend as { setSubscribedAddresses?: unknown }).setSubscribedAddresses === 'function';
-    if (!supportsPush) return;
+    // Avoid bootstrapping the engine when the transport has no subscriptions.
+    if (!backend.setSubscribedAddresses) return;
 
     const cachedAddresses = Object.keys(this._addressStatus || {});
     if (cachedAddresses.length > 0) {
@@ -800,26 +780,15 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     await this._notifyBackendAddresses(backend, engine.getAddresses());
   }
 
-  /**
-   * If the backend supports server-pushed address.changed events (WssBackend
-   * does), register a handler that re-fetches the wallet whenever the server
-   * tells us a subscribed address moved. Coalesces bursts so a block with
-   * many touched outputs collapses into a single refetch.
-   */
   getServiceStatus(): 'stale' | 'legacy' | 'exact' | undefined {
-    return (this._backend as { getServiceStatus?: () => 'stale' | 'legacy' | 'exact' } | undefined)?.getServiceStatus?.();
+    return this._backend?.getServiceStatus?.();
   }
 
   private _wireBackendPushHandler(): void {
-    if (!this._backend) return;
-    if (this._unsubscribeBackendPush) {
-      this._unsubscribeBackendPush();
-      this._unsubscribeBackendPush = null;
-    }
-    const onAddressChanged = (this._backend as { onAddressChanged?: (cb: (event: AddressChangedEvent) => void) => () => void })
-      .onAddressChanged;
-    if (typeof onAddressChanged !== 'function') return;
-    const unsubscribeChanged = onAddressChanged.call(this._backend, (event: AddressChangedEvent) => {
+    this._unsubscribeBackendPush?.();
+    this._unsubscribeBackendPush = null;
+    if (!this._backend?.onAddressChanged) return;
+    const unsubscribeChanged = this._backend.onAddressChanged(event => {
       // Apply whatever the server gave us synchronously and cheaply: balance
       // is in the payload for PQ-with-reuse (single subscribed address ==
       // wallet total). Doing this before yielding means the UI shows fresh
@@ -848,10 +817,8 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
 
       this._refetchInBackground();
     });
-    const unsubscribeSync = (this._backend as { onSyncStatus?: (cb: () => void) => () => void }).onSyncStatus?.(() =>
-      emitWalletChanged(this.getID()),
-    );
-    const unsubscribeTip = (this._backend as { onChainTip?: (cb: () => void) => () => void }).onChainTip?.(() => this._onNewBlock());
+    const unsubscribeSync = this._backend.onSyncStatus?.(() => emitWalletChanged(this.getID()));
+    const unsubscribeTip = this._backend.onChainTip?.(() => this._onNewBlock());
     this._unsubscribeBackendPush = () => {
       unsubscribeChanged();
       unsubscribeSync?.();
@@ -881,11 +848,8 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
       try {
         do {
           this._pushFetchPending = false;
-          // Skip fetchBalance: `_applyPushEvent` already updated
-          // `this.balance` from the server's pushed payload for the wallet
-          // kinds where that's safe; for HD wallets we still need the
-          // multi-address sum, so we keep fetching there.
-          if (this.walletKind !== 'pq') {
+          // Only Wallet Services pushes the full balance for a single PQ address.
+          if (this.walletKind !== 'pq' || this._backend?.kind !== 'wss') {
             await this.fetchBalance();
           }
           await this.fetchTransactions();
@@ -1037,10 +1001,6 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     return keys.length === 1 ? keys[0] : null;
   }
 
-  // The Bitcoin pipeline (ReceiveDetails, deeplink router, push-notifications)
-  // calls `getAddress()` synchronously and `getAddressAsync()` for the slow
-  // path. Wire both to the engine so freshly-created Neurai wallets show a QR
-  // and copyable address as soon as they're prewarmed.
   getAddress(): string | false | undefined {
     // The persisted receive address first, so sync callers (ReceiveDetails
     // QR, clipboard checks) don't return false and trip a 2s engine bootstrap
@@ -1121,9 +1081,7 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
   }
 
   /**
-   * Synchronously returns engine-derived addresses if the engine has been
-   * initialised; otherwise returns an empty array. Bitcoin-pipeline screens
-   * call this without awaiting, so they get whatever is cached.
+   * Returns addresses already derived by the engine without bootstrapping it.
    */
   getCachedAddresses(): string[] {
     return this._engine ? this._engine.getAddresses() : [];
@@ -1302,27 +1260,6 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     }
   }
 
-  // ---------- UTXO surface (compat shim) -------------------------------------------
-  // The Bitcoin-era pipeline expects every wallet to expose the methods below.
-  // For Neurai wallets we delegate to the engine's UTXO list and cache it on
-  // `_utxo` (inherited from AbstractWallet) so existing consumers keep working.
-
-  async fetchUtxo(): Promise<void> {
-    const utxos = await this.getBackend().getUtxos(await this._walletAddresses());
-    this._utxo = utxos.map(u => ({
-      height: u.height ?? 0,
-      address: u.address,
-      txid: u.txid,
-      vout: u.outputIndex,
-      value: u.satoshis,
-      confirmations: u.height ? 1 : 0,
-    })) as Utxo[];
-  }
-
-  getUtxo(_respectFrozen: boolean = false): Utxo[] {
-    return this._utxo as Utxo[];
-  }
-
   // ---------- privacy pool surface ------------------------------------------------
 
   /** Own addresses the engine derived (receive and change). */
@@ -1368,11 +1305,6 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     }
   }
 
-  /**
-   * Returns the WIF private key for an address owned by this wallet, or
-   * `false` if the address is unknown or this is a PQ wallet (PQ keys do not
-   * have a WIF representation).
-   */
   /**
    * Signing material for an address owned by this wallet, used by Neurai Connect
    * to sign messages locally (`blue_modules/neurai/connect/signer.ts`).
@@ -1427,38 +1359,9 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     return false;
   }
 
-  // The Bitcoin HD-wallet inflate/offload code in `class/blue-app.ts` pokes at
-  // these caches directly. Provide empty objects so structural typing matches
-  // even though Neurai wallets short-circuit out of those code paths.
-  _txs_by_external_index: Record<number, Transaction[]> = {};
-  _txs_by_internal_index: Record<number, Transaction[]> = {};
-
-  // Heuristics the Bitcoin pipeline uses to throttle fetches. We always say
-  // "yes, it's time" — `fetchBalance`/`fetchTransactions` are cheap RPC calls.
-  timeToRefreshBalance(): boolean {
-    return Date.now() - this._lastBalanceFetch > 5 * 60 * 1000;
-  }
-
-  timeToRefreshTransaction(): boolean {
-    return Date.now() - this._lastTxFetch > 5 * 60 * 1000;
-  }
-
-  async shouldRefreshTransactionsForNewBlock(): Promise<boolean> {
-    const tipHeight = await this.getBackend().getTipHeight();
-    return this._lastTxBlockHeight <= 0 || tipHeight > this._lastTxBlockHeight;
-  }
-
-  // Bitcoin HD wallets expose `addressIsChange` to mark internal addresses on
-  // CoinControl. The Neurai engine differentiates external/internal via its
-  // own derivation tree; for now we don't expose change addresses to coin
-  // control so always answer false.
-  addressIsChange(_address: string): boolean {
-    return false;
-  }
-
-  // Custom coin selector. The Bitcoin pipeline checks for this on the wallet
-  // and falls back to coinselect's default if absent. We do not expose one.
-  coinselect: undefined;
+  // Legacy cache fields cleared when saving an older wallet.
+  _txs_by_external_index?: Record<number, Transaction[]>;
+  _txs_by_internal_index?: Record<number, Transaction[]>;
 
   // ---------- balance / history ----------------------------------------------------
 
@@ -1467,6 +1370,7 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     const backend = this.getBackend();
     this._notifyBackendAddresses(backend, addresses);
     const balance = await backend.getBalance(addresses);
+    if (backend !== this._backend) return;
     this.balance = parseMoneySats(balance);
     this.unconfirmed_balance = 0n;
     this._lastBalanceFetch = Date.now();
@@ -1478,15 +1382,14 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
    * to subscribe to so address.changed events flow back here. Best-effort —
    * a missing or failing subscribe path must never break the fetch flow. */
   private async _notifyBackendAddresses(backend: NeuraiBackend, addresses: string[]): Promise<void> {
-    const setSubscribed = (backend as { setSubscribedAddresses?: (addrs: string[]) => Promise<void> }).setSubscribedAddresses;
-    if (typeof setSubscribed !== 'function') return;
+    if (!backend.setSubscribedAddresses) return;
     // PQ wallets currently always reuse the receive address (no change
     // address), so every state transition collapses on addresses[0] — no
     // need to subscribe to the rest of the derivation window. Legacy HD
     // wallets need every external/change address so a tx to any index
     // triggers a refresh.
     const target = this.walletKind === 'pq' && addresses.length > 0 ? [addresses[0]] : addresses;
-    await setSubscribed.call(backend, target).catch(err => {
+    await backend.setSubscribedAddresses(target).catch(err => {
       console.debug('AbstractNeuraiWallet: setSubscribedAddresses failed', err);
     });
   }
@@ -1530,6 +1433,7 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
         await yieldToEventLoop();
       }
     }
+    if (backend !== this._backend) return;
     this._historyItems = items;
     this._txCache = txCache;
     this._recordAddressTxids(rawDeltas);
@@ -1569,11 +1473,15 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     const subscribed = Object.keys(this._addressStatus || {});
     const addresses = this._engine ? this._engine.getAddresses() : subscribed.length > 0 ? subscribed : await this._walletAddresses();
     const baseCurrency = await this._walletBaseCurrency();
-    const raw = (await this.getBackend().rpc('getaddressbalance', [{ addresses }, true])) as Array<{
+    const backend = this.getBackend();
+    const raw = (
+      backend.getAssetBalances ? await backend.getAssetBalances(addresses) : await backend.rpc('getaddressbalance', [{ addresses }, true])
+    ) as Array<{
       assetName?: string;
       balance?: string | number | bigint;
       value?: string | number;
     }> | null;
+    if (backend !== this._backend) return;
     const assets: NeuraiHeldAsset[] = (raw ?? [])
       .filter(a => typeof a?.assetName === 'string' && a.assetName !== baseCurrency && parseRawSats(a.balance) > 0n)
       .map(a => ({
@@ -2462,21 +2370,9 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
       return await primary.broadcast(rawHex);
     } catch (err) {
       console.warn(`[Neurai] primary broadcast failed (kind=${primary.kind}):`, describeBackendError(err));
-      // The WSS service surfaces only a generic "broadcast failed" (code 1005)
-      // and discards the node's real reason. Fall back to a direct node RPC,
-      // which returns the descriptive reject reason (and relays the tx if the
-      // failure was WSS-specific rather than a true node rejection).
-      if (primary.kind === 'rpc') throw new Error(describeBackendError(err));
-      try {
-        const txid = await primary.rpc<string>('sendrawtransaction', [rawHex]);
-        console.warn('[Neurai] RPC fallback broadcast OK:', txid);
-        return txid;
-      } catch (rpcErr) {
-        const reason = describeBackendError(rpcErr);
-        console.warn('[Neurai] RPC fallback broadcast failed:', reason);
-        // Surface the node's descriptive reason instead of WSS's "broadcast failed".
-        throw new Error(reason);
-      }
+      // sendrawtransaction maps to broadcast on both services. Retrying
+      // after a lost response could submit the same signed payment twice.
+      throw new Error(describeBackendError(err));
     }
   }
 
@@ -2494,47 +2390,5 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     tipHeight: number,
   ): Transaction {
     return historyItemToTransaction(item, blockTimes, tipHeight, Math.floor(Date.now() / 1000));
-  }
-
-  // ---------- AbstractWallet `allow*` overrides ------------------------------------
-
-  allowSend(): boolean {
-    return true;
-  }
-
-  allowReceive(): boolean {
-    return true;
-  }
-
-  allowPayJoin(): boolean {
-    return false;
-  }
-
-  allowSilentPaymentSend(): boolean {
-    return false;
-  }
-
-  allowCosignPsbt(): boolean {
-    return false;
-  }
-
-  allowSignVerifyMessage(): boolean {
-    return false;
-  }
-
-  allowMasterFingerprint(): boolean {
-    return false;
-  }
-
-  allowBIP47(): boolean {
-    return false;
-  }
-
-  allowXpub(): boolean {
-    return false;
-  }
-
-  async allowOnchainAddress(): Promise<boolean> {
-    return true;
   }
 }

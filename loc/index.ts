@@ -378,7 +378,6 @@ export function formatBalance(balance: SatsInput, toUnit: string, withFormatting
   } else if (toUnit === XnaUnit.SATS) {
     return (withFormatting ? formatSatsGrouped(balance) : String(balance)) + ' ' + loc.units[XnaUnit.SATS];
   } else {
-    console.debug('[UnitSwitch/Fiat] formatBalance to fiat', { balance, unit: toUnit, withFormatting });
     return satoshiToLocalCurrency(balance);
   }
 }
@@ -401,7 +400,6 @@ export function formatBalanceWithoutSuffix(balance: SatsInput = 0n, toUnit: stri
   } else if (toUnit === XnaUnit.SATS) {
     return withFormatting ? formatSatsGrouped(balance) : String(balance);
   } else {
-    console.debug('[UnitSwitch/Fiat] formatBalanceWithoutSuffix to fiat', { balance, unit: toUnit, withFormatting });
     return satoshiToLocalCurrency(balance);
   }
 }

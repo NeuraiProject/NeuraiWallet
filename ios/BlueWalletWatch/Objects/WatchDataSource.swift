@@ -252,8 +252,7 @@ class WatchDataSource: NSObject, ObservableObject, WCSessionDelegate {
         
         for entry in walletsToProcess {
             guard let label = entry["label"] as? String,
-                  let balance = entry["balance"] as? Double,
-                  let typeString = entry["type"] as? String,
+                  let balance = entry["balance"] as? String,
                   let preferredBalanceUnitString = entry["preferredBalanceUnit"] as? String,
                   let chainString = entry["chain"] as? String,
                   let transactions = entry["transactions"] as? [[String: Any]] else {
@@ -265,7 +264,8 @@ class WatchDataSource: NSObject, ObservableObject, WCSessionDelegate {
             for transactionEntry in transactions {
                 guard let timeString = transactionEntry["time"] as? String,
                       let memo = transactionEntry["memo"] as? String,
-                      let amountDouble = transactionEntry["amount"] as? Double,
+                      let amountString = transactionEntry["amount"] as? String,
+                      let amount = Decimal(string: amountString),
                       let type = transactionEntry["type"] as? String else {
                     print("Incomplete transaction entry found. Skipping.")
                     continue
@@ -276,7 +276,6 @@ class WatchDataSource: NSObject, ObservableObject, WCSessionDelegate {
                     continue
                 }
                 
-                let amount = Decimal(amountDouble)
                 
                 let transactionType = TransactionType.fromRawString(type)
                 
@@ -285,22 +284,17 @@ class WatchDataSource: NSObject, ObservableObject, WCSessionDelegate {
             }
             
             let receiveAddress = entry["receiveAddress"] as? String ?? ""
-            let xpub = entry["xpub"] as? String ?? ""
             let hideBalance = entry["hideBalance"] as? Bool ?? false
-            let paymentCode = entry["paymentCode"] as? String
             let chain = Chain(rawString: chainString)
             
             let wallet = Wallet(
                 label: label,
-                balance: "\(balance) BTC",
-                type: WalletType(rawString: typeString),
+                balance: balance,
                 chain: chain,
-                preferredBalanceUnit: BitcoinUnit(rawString: preferredBalanceUnitString),
+                preferredBalanceUnit: XnaUnit(rawString: preferredBalanceUnitString),
                 receiveAddress: receiveAddress,
                 transactions: transactionsProcessed,
-                xpub: xpub,
-                hideBalance: hideBalance,
-                paymentCode: paymentCode
+                hideBalance: hideBalance
             )
             processedWallets.append(wallet)
         }
@@ -336,7 +330,7 @@ class WatchDataSource: NSObject, ObservableObject, WCSessionDelegate {
             
             do {
                 let widgetData = WidgetDataStore(rate: "\(marketData.rate)", lastUpdate: marketData.dateString, rateDouble: marketData.rate)
-                if let encodedData = try? JSONEncoder().encode(widgetData) {
+                if let encodedData = try? PropertyListEncoder().encode(widgetData) {
                     self.groupUserDefaults?.set(encodedData, forKey: MarketData.string)
                     print("Market data updated for currency: \(fiatCurrency)")
                 } else {
@@ -350,56 +344,18 @@ class WatchDataSource: NSObject, ObservableObject, WCSessionDelegate {
     
     // MARK: - Wallet Actions
     
-    /// Requests a Lightning Invoice from the iOS app.
-    /// - Parameters:
-    ///   - walletIdentifier: The index of the wallet in the `wallets` array.
-    ///   - amount: The amount for the invoice.
-    ///   - description: An optional description for the invoice.
-    ///   - responseHandler: A closure to handle the invoice string received from the iOS app.
-    func requestLightningInvoice(walletIdentifier: Int, amount: Double, description: String?, responseHandler: @escaping (_ invoice: String) -> Void) {
-        let timeoutSeconds = 30.0
-        let timeoutTimer = Timer.scheduledTimer(withTimeInterval: timeoutSeconds, repeats: false) { _ in
-            print("Lightning invoice request timed out")
-            responseHandler("")
-        }
-
-        guard wallets.indices.contains(walletIdentifier) else {
-            timeoutTimer.invalidate()
-            responseHandler("")
-            return
-        }
-        let message: [String: Any] = [
-            "request": "createInvoice",
-            "walletIndex": walletIdentifier,
-            "amount": amount,
-            "description": description ?? ""
-        ]
-        session.sendMessage(message, replyHandler: { reply in
-            timeoutTimer.invalidate()
-            if let invoicePaymentRequest = reply["invoicePaymentRequest"] as? String, !invoicePaymentRequest.isEmpty {
-                responseHandler(invoicePaymentRequest)
-            } else {
-                responseHandler("")
-            }
-        }, errorHandler: { error in
-            timeoutTimer.invalidate()
-            print("Error requesting Lightning Invoice: \(error.localizedDescription)")
-            responseHandler("")
-        })
-    }
-    
     /// Toggles the visibility of the wallet's balance.
     /// - Parameters:
-    ///   - walletIdentifier: The index of the wallet in the `wallets` array.
+    ///   - walletIdentifier: The identifier of the displayed wallet.
     ///   - hideBalance: A boolean indicating whether to hide the balance.
   func toggleWalletHideBalance(walletIdentifier: UUID, hideBalance: Bool, responseHandler: @escaping (_ success: Bool) -> Void) {
-    guard wallets.indices.contains(walletIdentifier.hashValue) else {
+    guard let index = wallets.firstIndex(where: { $0.id == walletIdentifier }) else {
             responseHandler(false)
             return
         }
         let message: [String: Any] = [
             "message": "hideBalance",
-            "walletIndex": walletIdentifier,
+            "walletIndex": index,
             "hideBalance": hideBalance
         ]
         session.sendMessage(message, replyHandler: { reply in

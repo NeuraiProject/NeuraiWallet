@@ -8,22 +8,13 @@
   },
   "stickers" : [
     {
-      "filename" : "Bitcoin.sticker"
-    },
-    {
       "filename" : "BlueWallet.sticker"
     },
     {
       "filename" : "bluebeast.sticker"
     },
     {
-      "filename" : "Lightning.sticker"
-    },
-    {
       "filename" : "Vault.sticker"
-    },
-    {
-      "filename" : "Bitcoin (Blue).sticker"
     }
   ]
 }

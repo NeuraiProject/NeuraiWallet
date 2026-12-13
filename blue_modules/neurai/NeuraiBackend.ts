@@ -1,27 +1,20 @@
 /**
  * Backend abstraction for Neurai network access.
  *
- * Two implementations live alongside each other:
+ *   - ElectrumBackend talks to Neurai Electrum servers over TLS or WSS.
  *   - WssBackend (default) talks to neurai-wallet-services over WebSocket.
- *   - RpcBackend (fallback) talks to a Neurai full node via JSON-RPC,
+ *   - RpcBackend (explicit configuration) talks to a Neurai full node via JSON-RPC,
  *     wrapped by `@neuraiproject/neurai-jswallet` and `@neuraiproject/neurai-rpc`.
- *   - ElectrumXBackend (skeleton) is reserved for the future, when an ElectrumX
- *     server for Neurai is available. All methods throw `NotImplementedError`
- *     today; the surface is here so the rest of the app can already program
- *     against a single interface.
- *
- * The active backend is selected from settings (`backendKind`). Default is
- * `'wss'`.
  */
 
 import type { NeuraiChainType } from './networkConfig';
 
-export type BackendKind = 'wss' | 'rpc' | 'electrumx';
+export type BackendKind = 'wss' | 'rpc' | 'electrum';
 
 export interface BackendConfig {
   kind: BackendKind;
   chain: NeuraiChainType;
-  /** WSS endpoint (wss://.../push), RPC endpoint (https://...) or Electrum host (host:port). */
+  /** URL of the selected service, including its transport scheme. */
   url: string;
   /** Optional credentials for self-hosted RPC. Public endpoints accept anonymous. */
   username?: string;
@@ -34,6 +27,23 @@ export interface BackendConfig {
   expectedNetwork?: 'mainnet' | 'testnet' | 'regtest';
   expectedGenesisHash?: string;
 }
+
+// Electrum sends a status hash. Wallet Services can include the balance and transaction changes.
+export type AddressChangedEvent = {
+  address: string;
+  status?: string;
+  reason?: 'block' | 'mempool' | 'resync' | 'manual';
+  height?: number;
+  balance?: { confirmed?: bigint | string | number; unconfirmed?: bigint | string | number };
+  delta?: {
+    added_txids?: string[];
+    confirmed_txids?: string[];
+    removed_txids?: string[];
+    touched_assets?: string[];
+  };
+};
+
+export type AddressChangedListener = (event: AddressChangedEvent) => void;
 
 /** Address-level activity item. Mirrors `IAddressDelta` from neurai-jswallet. */
 export interface AddressDelta {
@@ -82,13 +92,6 @@ export interface FeeEstimate {
   feeRateXnaPerKb: number;
 }
 
-export class NotImplementedError extends Error {
-  constructor(method: string, hint = '') {
-    super(`NeuraiBackend.${method} is not implemented yet${hint ? ` — ${hint}` : ''}`);
-    this.name = 'NotImplementedError';
-  }
-}
-
 /**
  * Thin transport layer. Wallet-level concerns (key derivation, signing, address
  * scanning) stay in `class/wallets/neurai-*-wallet.ts`. The backend only owns
@@ -98,7 +101,18 @@ export interface NeuraiBackend {
   readonly kind: BackendKind;
   readonly chain: NeuraiChainType;
 
-  /** Generic JSON-RPC passthrough. Useful for advanced/diagnostic calls. */
+  /** Release a retired backend. Foreground reconnects use resumeConnection instead. */
+  disconnect?(): void;
+  resumeConnection?(): Promise<void>;
+  setSubscribedAddresses?(addresses: string[]): Promise<void>;
+  getKnownStatuses?(): Record<string, string>;
+  seedKnownStatuses?(known: Record<string, string>): void;
+  onAddressChanged?(listener: AddressChangedListener): () => void;
+  onChainTip?(listener: (height: number) => void): () => void;
+  getServiceStatus?(): 'stale' | 'legacy' | 'exact';
+  onSyncStatus?(listener: () => void): () => void;
+
+  /** Wallet RPC methods supported by this service. */
   rpc<T = unknown>(method: string, params: unknown[]): Promise<T>;
 
   /** Latest block height. */
@@ -106,6 +120,9 @@ export interface NeuraiBackend {
 
   /** Aggregate balance in satoshis across the given addresses. */
   getBalance(addresses: string[]): Promise<bigint>;
+
+  /** Optional fast path when the server omits the lifetime received total. */
+  getAssetBalances?(addresses: string[]): Promise<{ assetName: string; balance: bigint }[]>;
 
   /** Address deltas — basis for the transaction history list. */
   getAddressHistory(addresses: string[]): Promise<AddressDelta[]>;

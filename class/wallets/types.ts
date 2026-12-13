@@ -76,10 +76,5 @@ export type ExtendedTransaction = Transaction & {
   walletPreferredBalanceUnit: XnaUnit;
 };
 
-/**
- * The wallet types the storage layer can serialize today. Neurai HD (legacy
- * ECDSA) and Neurai PQ (ML-DSA-44 AuthScript) are the only supported kinds —
- * see [class/wallets/abstract-neurai-wallet.ts](abstract-neurai-wallet.ts) for
- * the shared base.
- */
+/** All wallet types supported by the storage layer. */
 export type TWallet = NeuraiHDWallet | NeuraiECDSAWallet | NeuraiPQWallet | NeuraiHardwareWallet;

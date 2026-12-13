@@ -235,9 +235,7 @@ export type SettingsIconName =
   | 'tools'
   | 'about'
   | 'notifications'
-  | 'lightning'
   | 'blockExplorer'
-  | 'electrum'
   | 'licensing'
   | 'releaseNotes'
   | 'selfTest'
@@ -405,17 +403,9 @@ const getIconConfig = (name: SettingsIconName, dark: boolean): IconProps => {
       },
       android: { name: 'notifications', type: 'material', color: dark ? '#82B1FF' : '#1A73E8' },
     },
-    lightning: {
-      ios: { name: 'flash-outline', type: 'ionicon', color: dark ? '#FFD580' : '#F4B400', backgroundColor: 'rgba(255, 149, 0, 0.12)' },
-      android: { name: 'flash-on', type: 'material', color: dark ? '#FFD580' : '#F4B400' },
-    },
     blockExplorer: {
       ios: { name: 'search-outline', type: 'ionicon', color: dark ? '#82B1FF' : '#1A73E8', backgroundColor: 'rgba(0, 122, 255, 0.12)' },
       android: { name: 'search', type: 'material', color: dark ? '#82B1FF' : '#1A73E8' },
-    },
-    electrum: {
-      ios: { name: 'server-outline', type: 'ionicon', color: dark ? '#69F0AE' : '#0F9D58', backgroundColor: 'rgba(52, 199, 89, 0.12)' },
-      android: { name: 'storage', type: 'material', color: dark ? '#69F0AE' : '#0F9D58' },
     },
     licensing: {
       ios: {

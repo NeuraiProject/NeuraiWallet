@@ -16,7 +16,7 @@ struct WidgetDataStore: Codable {
     let numberFormatter = NumberFormatter()
     numberFormatter.locale = Locale(identifier: Currency.getUserPreferredCurrencyLocale())
     numberFormatter.numberStyle = .currency
-    numberFormatter.maximumFractionDigits = 0
+    numberFormatter.maximumFractionDigits = 8
     numberFormatter.minimumFractionDigits = 0
     if let rateString = numberFormatter.string(from: NSNumber(value: rateDouble)) {
       return rateString
@@ -24,7 +24,7 @@ struct WidgetDataStore: Codable {
     return rate
   }
   var formattedRateForSmallComplication: String? {
-    return rateDouble.abbreviated
+    return formattedRateForComplication
   }
   
   var formattedRateForComplication: String? {
@@ -32,6 +32,7 @@ struct WidgetDataStore: Codable {
     numberFormatter.locale = Locale(identifier: Currency.getUserPreferredCurrencyLocale())
     numberFormatter.numberStyle = .currency
     numberFormatter.currencySymbol = ""
+    numberFormatter.maximumFractionDigits = 8
     if let rateString = numberFormatter.string(from: NSNumber(value: rateDouble)) {
       return rateString
     }

@@ -9,25 +9,10 @@
 import Foundation
 
 public struct MarketData:Codable  {
-  public var nextBlock: String
   public var sats: String
   public var price: String
   public var rate: Double
 
-  var formattedNextBlock: String {
-    if nextBlock == "..." {
-      return "..."
-    } else {
-      if let nextBlockInt = Int(nextBlock) {
-        let numberFormatter = NumberFormatter()
-        numberFormatter.numberStyle = .decimal
-        if let formattedNumber = numberFormatter.string(from: NSNumber(value: nextBlockInt)) {
-          return "\(formattedNumber) sat/vb"
-        }
-      }
-      return "\(nextBlock) sat/vb"  // Fallback in case the nextBlock cannot be converted to an Int
-    }
-  }
   var dateString: String = ""
   var formattedDate: String? {
     let isoDateFormatter = ISO8601DateFormatter()
@@ -40,7 +25,7 @@ public struct MarketData:Codable  {
     }
     return nil
   }
-  static let string = "MarketData"
+  static let string = "XnaMarketData"
 }
 
 enum MarketDataTimeline: String {

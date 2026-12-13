@@ -1,81 +1,38 @@
 const fs = require('fs');
 const path = require('path');
+const english = require('../loc/en.json');
 
-const mainLocFile = './loc/en.json';
-const dirsToInterate = ['components', 'screen', 'blue_modules', 'class', 'hooks', 'helpers', 'navigation', 'typings'];
-const addFiles = ['BlueComponents.tsx', 'App.tsx', 'navigation/index.tsx'];
-const allowedLocPrefixes = ['loc.lnurl_auth', 'loc.units'];
+const sources = ['components', 'screen', 'blue_modules', 'class', 'hooks', 'helpers', 'navigation', 'typings', 'loc'];
+const used = new Set();
 
-const allLocKeysHashmap = {}; // loc key -> used or not
-
-const getAllFiles = function (dirPath, arrayOfFiles) {
-  const files = fs.readdirSync(dirPath);
-
-  arrayOfFiles = arrayOfFiles || [];
-
-  files.forEach(function (file) {
-    if (fs.statSync(dirPath + '/' + file).isDirectory()) {
-      arrayOfFiles = getAllFiles(dirPath + '/' + file, arrayOfFiles);
-    } else {
-      arrayOfFiles.push(path.resolve(path.join(dirPath, '/', file)));
-    }
-  });
-
-  return arrayOfFiles;
-};
-
-const allDirFiles = [];
-for (const dir of dirsToInterate) {
-  allDirFiles.push(...getAllFiles(dir));
+function scan(file) {
+  if (!/\.[jt]sx?$/.test(file) || /\.(generated|min)\./.test(file)) return;
+  const contents = fs.readFileSync(file, 'utf8');
+  for (const match of contents.matchAll(/\bloc\.\w+\.\w+/g)) used.add(match[0]);
 }
 
-for (const filename of addFiles) {
-  allDirFiles.push(path.resolve(filename));
-}
-allDirFiles.push(path.resolve('App.tsx'));
-
-// got all source files
-
-function objKeysRecursive(obj, depth = []) {
-  for (const k in obj) {
-    if (typeof obj[k] === 'object' && obj[k] !== null) {
-      objKeysRecursive(obj[k], depth.concat(k));
-    } else {
-      allLocKeysHashmap['loc.' + depth.join('.') + '.' + k] = false; // false means unused
-    }
+function scanDirectory(directory) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) scanDirectory(file);
+    else scan(file);
   }
 }
-objKeysRecursive(JSON.parse(fs.readFileSync(mainLocFile).toString('utf8')));
 
-// got all loc keys.
-// finally, iterating all source files, readign them and looking for unused loc keys
-
-// iterating all files
-for (const filepath of allDirFiles) {
-  const contents = fs.readFileSync(filepath);
-
-  // opened a file. iterating all loc keys
-  for (const key of Object.keys(allLocKeysHashmap)) {
-    if (contents.includes(key)) {
-      // opened file uses this loc key. marking it as used
-      allLocKeysHashmap[key] = true;
+function checkKeys(object, prefix) {
+  for (const [key, value] of Object.entries(object)) {
+    const name = `${prefix}.${key}`;
+    if (value && typeof value === 'object') checkKeys(value, name);
+    else if (!used.has(name)) {
+      console.log('Unused loc key: ' + name);
+      process.exitCode = 1;
     }
   }
 }
 
-// done! now printing results:
-
-let exitCode = 0;
-for (const key of Object.keys(allLocKeysHashmap)) {
-  let allow = false;
-  for (const allowedKey of allowedLocPrefixes) {
-    if (key.startsWith(allowedKey)) allow = true;
-  }
-
-  if (allLocKeysHashmap[key] === false && !allow) {
-    console.log('Unused loc key: ' + key);
-    exitCode = 1;
-  }
-}
-
-process.exit(exitCode);
+for (const directory of sources) scanDirectory(directory);
+for (const file of fs.readdirSync('.')) scan(file);
+// The balance formatters index these by XnaUnit.
+used.add('loc.units.XNA');
+used.add('loc.units.sats');
+checkKeys(english, 'loc');

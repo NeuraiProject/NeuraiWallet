@@ -11,6 +11,7 @@ function freshModules(get: (key: string) => Promise<string | null>) {
   let modules!: {
     overrides: typeof import('../../blue_modules/neurai/backendOverrides');
     depin: typeof import('../../blue_modules/neurai/depinRpcOverrides');
+    network: typeof import('../../blue_modules/neurai');
     hd: typeof import('../../class/wallets/neurai-hd-wallet');
   };
   jest.isolateModules(() => {
@@ -19,6 +20,7 @@ function freshModules(get: (key: string) => Promise<string | null>) {
     modules = {
       overrides: require('../../blue_modules/neurai/backendOverrides'),
       depin: require('../../blue_modules/neurai/depinRpcOverrides'),
+      network: require('../../blue_modules/neurai'),
       hd: require('../../class/wallets/neurai-hd-wallet'),
     };
   });
@@ -69,6 +71,41 @@ describe('H19 · node settings before the first connection', () => {
     await depin.loadDepinRpcOverrides();
     expect(depin.getDepinRpcConfig('testnet').url).toBe(TESTNET_OVERRIDE);
     expect(depin.isDepinRpcOverridesLoaded()).toBe(true);
+  });
+
+  it('selects Electrum per network, retains the previous server and pauses implicit DePIN requests', async () => {
+    const { overrides, depin, network, hd } = freshModules(async key => {
+      if (key === 'NEURAI_WSS_TESTNET_URL_ELECTRUM') return 'ssl://test.example:60002';
+      if (key === 'NEURAI_WSS_TESTNET_URL') return TESTNET_OVERRIDE;
+      return null;
+    });
+    await depin.loadDepinRpcOverrides();
+    const wallet = hd.NeuraiHDWallet.forNetwork('testnet', WORDS);
+    const selected = wallet.getBackend();
+    expect(selected.kind).toBe('electrum');
+    expect(network.createDefaultBackend('mainnet', 'legacy').kind).toBe('wss');
+    expect(network.createDefaultBackend('testnet', 'pq').kind).toBe('electrum');
+    expect(depin.getDepinSuspension('testnet')).toBe('electrum');
+    await expect(network.getDepinRpcBackend('testnet').rpc('getblockcount', [])).rejects.toMatchObject({ reason: 'electrum' });
+    await depin.setDepinWssOverride('testnet', 'wss://depin.example/ws');
+    expect(depin.getDepinSuspension('testnet')).toBeNull();
+    expect(depin.getDepinRpcConfig('testnet').url).toBe('wss://depin.example/ws');
+    expect(network.getDepinRpcBackend('testnet').kind).toBe('wss');
+    await depin.setDepinWssOverride('testnet', null);
+    await overrides.setElectrumUrlOverride('testnet', null);
+    wallet.resetBackend();
+    await expect(selected.getTipHeight()).rejects.toThrow('disconnected');
+    expect(wallet.getBackend()).toMatchObject({ kind: 'wss', url: TESTNET_OVERRIDE });
+    expect(depin.getDepinSuspension('testnet')).toBeNull();
+    await overrides.setElectrumUrlOverride('mainnet', 'wss://node.example:50004');
+    expect(network.createDefaultBackend('mainnet', 'legacy').kind).toBe('electrum');
+    await overrides.setElectrumUrlOverride('mainnet', null);
+  });
+
+  it('refuses a malformed saved Electrum endpoint without opening the default service', async () => {
+    const { overrides, network } = freshModules(async key => (key === 'NEURAI_WSS_MAINNET_URL_ELECTRUM' ? 'tcp://node:1234' : null));
+    await overrides.loadOverrides();
+    expect(() => network.createDefaultBackend('mainnet', 'legacy')).toThrow('Expected ssl');
   });
 
   it('keeps mainnet and testnet overrides apart', async () => {

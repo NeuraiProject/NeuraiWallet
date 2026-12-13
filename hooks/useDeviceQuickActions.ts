@@ -4,7 +4,6 @@ import { CommonActions } from '@react-navigation/native';
 import { DeviceEventEmitter, Linking, Platform } from 'react-native';
 import QuickActions, { ShortcutItem } from 'react-native-quick-actions';
 import NeuraiUriMatch from '../class/neurai-uri-match';
-import DeeplinkSchemaMatch from '../class/deeplink-schema-match';
 import { openNeuraiPaymentUri } from '../helpers/open-neurai-payment';
 import presentAlert from '../components/Alert';
 import loc, { formatBalance } from '../loc';
@@ -32,7 +31,7 @@ export async function getEnabled(): Promise<boolean> {
 }
 
 const useDeviceQuickActions = () => {
-  const { wallets, walletsInitialized, isStorageEncrypted, addWallet, saveToDisk, setSharedCosigner } = useStorage();
+  const { wallets, walletsInitialized, isStorageEncrypted } = useStorage();
   const { preferredFiatCurrency, isQuickActionsEnabled } = useSettings();
 
   useEffect(() => {
@@ -96,9 +95,7 @@ const useDeviceQuickActions = () => {
         }
       } else {
         const url = await Linking.getInitialURL();
-        // A cold start from a Neurai Connect deep link must be handled too, so the
-        // filter asks the Neurai matcher, not only the inherited Bitcoin schemes.
-        if (url && (NeuraiUriMatch.isConnectUri(url) || NeuraiUriMatch.parseNeuraiPaymentUri(url) || DeeplinkSchemaMatch.hasSchema(url))) {
+        if (url) {
           handleOpenURL({ url });
         }
       }
@@ -108,23 +105,12 @@ const useDeviceQuickActions = () => {
   };
 
   const handleOpenURL = (event: { url: string }): void => {
-    NeuraiUriMatch.navigationRouteFor(
-      event,
-      value => NavigationService.navigate(...(value as [string, any])),
-      {
-        wallets,
-        addWallet,
-        saveToDisk,
-        setSharedCosigner,
+    NeuraiUriMatch.navigationRouteFor(event, value => NavigationService.navigate(...(value as [string, any])), {
+      receiveWalletID: wallets[0]?.getID(),
+      onPayment: payment => {
+        if (!openNeuraiPaymentUri(NavigationService, wallets, payment)) presentAlert({ message: loc.wallets.select_no_wallet });
       },
-      {
-        // Same as the other two entry points: say so rather than doing nothing
-        // when there is no wallet to spend from.
-        onPayment: payment => {
-          if (!openNeuraiPaymentUri(NavigationService, wallets, payment)) presentAlert({ message: loc.wallets.select_no_bitcoin });
-        },
-      },
-    );
+    });
   };
 
   const walletQuickActions = (data: any): void => {
@@ -163,7 +149,7 @@ const useDeviceQuickActions = () => {
                 ? ''
                 : formatBalance(wallet.getBalance(), wallet.getPreferredBalanceUnit(), true),
             userInfo: {
-              url: `bluewallet://wallet/${wallet.getID()}`,
+              url: `neuraiwallet://wallet/${wallet.getID()}`,
             },
             icon:
               Platform.select({

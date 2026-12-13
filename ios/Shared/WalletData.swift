@@ -11,17 +11,16 @@ import Foundation
 struct WalletData {
   var balance: Double
   var latestTransactionTime: LatestTransaction = LatestTransaction(isUnconfirmed: false, epochValue: 0)
-  var formattedBalanceBTC: String {
+  var formattedBalanceXNA: String {
     let formatter = NumberFormatter()
-    formatter.numberStyle = .none
-    formatter.usesSignificantDigits = true
-    formatter.maximumSignificantDigits = 9
-    formatter.roundingMode = .up
-    let value = NSNumber(value: balance / 100000000);
+    formatter.numberStyle = .decimal
+    formatter.maximumFractionDigits = 8
+    formatter.roundingMode = .down
+    let value = NSNumber(value: balance / 100_000_000)
     if let valueString = formatter.string(from: value) {
-      return "\(String(describing: valueString)) \(BitcoinUnit.btc.rawValue)"
+      return "\(String(describing: valueString)) \(XnaUnit.xna.rawValue)"
     } else {
-      return "0 \(BitcoinUnit.btc.rawValue)"
+      return "0 \(XnaUnit.xna.rawValue)"
     }
   }
 }

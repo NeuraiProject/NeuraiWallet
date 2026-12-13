@@ -1,24 +1,28 @@
-# FAQ
+# Neurai Wallet FAQ
 
-## Too much nodejs dependencies! Who audits all of that?
+## What does a payment QR contain?
 
-We do. Really, when we bump deps we glance over the diff, and all versions are 
-pinned. Also, we use paid audit solution https://snyk.io which is specifically 
-designed to keep an eye on deps.
+A request uses the `xna:` scheme. The amount is in XNA and can have up to eight
+decimal places. The label is optional. For example, a request for one base unit
+can look like `xna:<address>?amount=0.00000001&label=Coffee`.
 
-And yes, we have too many of them, and PRs cutting deps are welcome 
-(see https://github.com/BlueWallet/BlueWallet/blob/master/CONTRIBUTING.md)
+## Where does the wallet get balances and transactions?
 
-Also, really risky dependencies (like, from not-reputable/anonymous maintainers)
-we fork and use under our organization, and when we update them from upstream (rarely)
-we do review the code
+The app uses the Neurai backend configured for each network. Open **Settings →
+Network** to see the status and endpoint for mainnet and testnet. The backend
+implementations live in [blue_modules/neurai](blue_modules/neurai).
 
-## Does BlueWallet download the Bitcoin Headers? I see no place you call blockchain.block.headers so I'm wondering how do you guys deal with the headers? How can you make sure you follow the correct chain in order to make sure you're spending a confirmed UTXO?
+## Can I use an Electrum server?
 
-The idea is that by default BW doesn’t use public electrum servers, only
-ones hosted by BlueWallet, so they are kinda trusted. And end-user has an
-option to change Electrum server to something he provides, so he knows what
-he is doing and trusts his own electrum server.
+Yes. Open **Settings → Network**, select the network, choose **Electrum**, then save a
+[Neurai Electrum endpoint](README.md#wallet-servers). You can use WSS or a TLS socket.
+Wallet Services and Electrum use different protocols even when both URLs start with
+`wss://`. The selection changes how the wallet gets chain data and submits payments.
+Your keys, recovery words and Neurai Connect sessions stay the same.
 
-We would definitely need proper SPV verification if we used random
-electrum server every time from a pool of public servers.
+## Why are there references to satoshis and bitcoinjs-lib?
+
+Neurai uses 100,000,000 base units per XNA. The Neurai libraries call these
+units satoshis. The wallet also uses shared transaction formats and utilities
+from `bitcoinjs-lib` to verify hardware signatures and process Neurai Connect
+signing requests. The wallet supports Neurai accounts and payment links.

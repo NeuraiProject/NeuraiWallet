@@ -19,7 +19,7 @@ test.each([
   // Deterministic fiat fixture: $3 / XNA. The conversion truncates fractional sats.
   _setExchangeRate('XNA_USD', 3);
   const view = render(<AmountInput amount={amount} unit={unit} onChangeText={onChange} onAmountUnitChange={onUnit} />);
-  expect(view.getByTestId('BitcoinAmountInput').props.value).toBe(amount);
+  expect(view.getByTestId('XnaAmountInput').props.value).toBe(amount);
   fireEvent.press(view.getByTestId('changeAmountUnitButton'));
   expect(onChange).toHaveBeenCalledWith(expected);
   expect(onUnit).toHaveBeenCalledWith(nextUnit);
@@ -34,8 +34,8 @@ it('preserves pasted satoshis above 2^53 while editing', () => {
   _setExchangeRate('XNA_USD', 3);
   const onChange = jest.fn();
   const view = render(<AmountInput amount="0" unit={XnaUnit.SATS} onChangeText={onChange} onAmountUnitChange={jest.fn()} />);
-  fireEvent.changeText(view.getByTestId('BitcoinAmountInput'), '10000000000000001');
+  fireEvent.changeText(view.getByTestId('XnaAmountInput'), '10000000000000001');
   expect(onChange).toHaveBeenLastCalledWith('10000000000000001');
-  fireEvent.changeText(view.getByTestId('BitcoinAmountInput'), '00010000000000000001');
+  fireEvent.changeText(view.getByTestId('XnaAmountInput'), '00010000000000000001');
   expect(onChange).toHaveBeenLastCalledWith('10000000000000001');
 });

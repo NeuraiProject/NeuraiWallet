@@ -42,6 +42,7 @@ export type DepinReadiness =
   | 'pool_changed'
   | 'mode_unsupported'
   | 'server_off'
+  | 'server_needed'
   | 'server_incompatible';
 
 const READINESS: Record<DepinReadiness, { tone: SettingsStatusTone; text: () => string }> = {
@@ -53,6 +54,7 @@ const READINESS: Record<DepinReadiness, { tone: SettingsStatusTone; text: () => 
   pool_changed: { tone: 'fail', text: () => loc.depin.status_pool_changed },
   mode_unsupported: { tone: 'fail', text: () => loc.depin.status_mode_unsupported },
   server_off: { tone: 'fail', text: () => loc.depin.status_server_off },
+  server_needed: { tone: 'idle', text: () => loc.depin.status_server_needed },
   server_incompatible: { tone: 'fail', text: () => loc.depin.status_server_incompatible },
 };
 

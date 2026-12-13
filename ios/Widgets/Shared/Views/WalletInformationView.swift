@@ -18,6 +18,7 @@ struct WalletInformationView: View {
     let numberFormatter = NumberFormatter()
     numberFormatter.locale = Locale(identifier: Currency.getUserPreferredCurrencyLocale())
     numberFormatter.numberStyle = .currency
+    numberFormatter.maximumFractionDigits = 8
     let amount = numberFormatter.string(from:  NSNumber(value: ((allWalletsBalance.balance / 100000000) * marketData.rate))) ?? ""
     return amount
   }
@@ -39,7 +40,7 @@ struct WalletInformationView: View {
   
     var body: some View {
         VStack(alignment: .leading, spacing:nil , content: {
-            Text(allWalletsBalance.formattedBalanceBTC).font(Font.system(size: 15, weight: .medium, design: .default)).foregroundColor(.textColorLightGray).lineLimit(1).minimumScaleFactor(0.01)
+            Text(allWalletsBalance.formattedBalanceXNA).font(Font.system(size: 15, weight: .medium, design: .default)).foregroundColor(.textColorLightGray).lineLimit(1).minimumScaleFactor(0.01)
           
   
           Text(formattedBalance).lineLimit(1).foregroundColor(.textColor).font(Font.system(size:28, weight: .bold, design: .default)).minimumScaleFactor(0.01)
@@ -58,7 +59,7 @@ struct WalletInformationView: View {
 
 struct WalletInformationView_Previews: PreviewProvider {
   static var previews: some View {
-    WalletInformationView(allWalletsBalance: WalletData(balance: 10000, latestTransactionTime: LatestTransaction(isUnconfirmed: false, epochValue: 1568804029000)), marketData: MarketData(nextBlock: "26", sats: "9 134", price: "$10,000", rate: Double(13000)))
+    WalletInformationView(allWalletsBalance: WalletData(balance: 10000, latestTransactionTime: LatestTransaction(isUnconfirmed: false, epochValue: 1568804029000)), marketData: MarketData(sats: "9 134", price: "$10,000", rate: Double(13000)))
       .previewContext(WidgetPreviewContext(family: .systemSmall))
   }
 }

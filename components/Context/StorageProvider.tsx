@@ -51,8 +51,6 @@ interface StorageContextType {
   addWallet: (wallet: TWallet) => void;
   addWalletAndSave: (wallet: TWallet) => Promise<void>;
   deleteWallet: (wallet: TWallet) => void;
-  currentSharedCosigner: string;
-  setSharedCosigner: (cosigner: string) => void;
   fetchAndSaveWalletTransactions: (walletID: string) => Promise<void>;
   walletsInitialized: boolean;
   setWalletsInitialized: (initialized: boolean) => void;
@@ -95,12 +93,11 @@ export const StorageProvider = ({ children }: { children: React.ReactNode }) => 
     WalletTransactionsStatus.NONE,
   );
   const [walletsInitialized, setWalletsInitialized] = useState<boolean>(false);
-  const [currentSharedCosigner, setCurrentSharedCosigner] = useState<string>('');
 
   const selectedWalletID = useCallback((): string | undefined => {
     if (!navigationRef.current || !navigationRef.current.isReady()) return undefined;
 
-    const screensToCheck = ['LNDCreateInvoice', 'SendDetails', 'WalletTransactions', 'TransactionStatus'];
+    const screensToCheck = ['ReceiveDetails', 'SendNeurai', 'WalletTransactions', 'TransactionStatus'];
 
     const currentRoute = navigationRef.current.getCurrentRoute();
     console.debug('[StorageProvider] Current route:', currentRoute?.name);
@@ -424,9 +421,6 @@ export const StorageProvider = ({ children }: { children: React.ReactNode }) => 
           console.debug('[refreshAllWalletTransactions] Setting wallet transaction status to ALL');
           setWalletTransactionUpdateStatus(WalletTransactionsStatus.ALL);
         }
-        // Neurai wallets talk to their own backends (WSS/RPC); the inherited
-        // Bitcoin Electrum client is always disabled, so waiting for it or for
-        // the BIP47 payment-code task only delayed the refresh (H24).
         const timeoutPromise = new Promise<never>(
           (_resolve, reject) =>
             (refreshTimeout = setTimeout(() => {
@@ -478,9 +472,6 @@ export const StorageProvider = ({ children }: { children: React.ReactNode }) => 
         _lastTimeTriedToRefetchWallet[walletID] = Date.now();
 
         if (wallet && isNeuraiWallet(wallet)) {
-          // Neurai wallets fetch through the Neurai backend. Every stored wallet
-          // is a Neurai wallet; the Bitcoin Electrum branch that used to follow
-          // could not be reached (H24).
           setWalletTransactionUpdateStatus(walletID);
           const balanceStart = Date.now();
           await wallet.fetchBalance();
@@ -546,8 +537,6 @@ export const StorageProvider = ({ children }: { children: React.ReactNode }) => 
       addWallet,
       addWalletAndSave,
       deleteWallet,
-      currentSharedCosigner,
-      setSharedCosigner: setCurrentSharedCosigner,
       setItem: BlueApp.setItem,
       getItem: BlueApp.getItem,
       fetchWalletBalances: BlueApp.fetchWalletBalances,
@@ -579,7 +568,6 @@ export const StorageProvider = ({ children }: { children: React.ReactNode }) => 
       addWallet,
       addWalletAndSave,
       deleteWallet,
-      currentSharedCosigner,
       fetchAndSaveWalletTransactions,
       walletsInitialized,
       setWalletsInitialized,

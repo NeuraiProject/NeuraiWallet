@@ -46,21 +46,23 @@ function getCurrencyFormatter(): Intl.NumberFormat {
   return currencyFormatter;
 }
 
-async function setPreferredCurrency(item: FiatUnitType): Promise<void> {
+async function storeRate(ticker: string, rate: number): Promise<void> {
+  exchangeRates[LAST_UPDATED] = Date.now();
+  exchangeRates[XNA_PREFIX + ticker] = rate;
+  exchangeRates.LAST_UPDATED_ERROR = false;
   await DefaultPreference.setName(GROUP_IO_BLUEWALLET);
-  try {
-    await DefaultPreference.set(PREFERRED_CURRENCY_STORAGE_KEY, item.endPointKey);
-    await DefaultPreference.set(PREFERRED_CURRENCY_LOCALE_STORAGE_KEY, item.locale.replace('-', '_'));
-    preferredFiatCurrency = FiatUnit[item.endPointKey];
-    currencyFormatter = null; // Remove cached formatter
-    console.debug('Preferred currency set to:', item);
-    console.debug('Preferred currency locale set to:', item.locale.replace('-', '_'));
-    console.debug('Cleared all cached currency formatters');
-  } catch (error) {
-    console.error('Failed to set preferred currency:', error);
-    throw error;
-  }
+  await DefaultPreference.set(EXCHANGE_RATES_STORAGE_KEY, JSON.stringify(exchangeRates));
+}
+
+async function setPreferredCurrency(item: FiatUnitType): Promise<void> {
+  // Check availability before switching. Reuse this quote for the first display.
+  const rate = await getFiatRate(item.endPointKey);
+  await DefaultPreference.setName(GROUP_IO_BLUEWALLET);
+  await DefaultPreference.set(PREFERRED_CURRENCY_STORAGE_KEY, item.endPointKey);
+  await DefaultPreference.set(PREFERRED_CURRENCY_LOCALE_STORAGE_KEY, item.locale.replace('-', '_'));
+  preferredFiatCurrency = item;
   currencyFormatter = null;
+  await storeRate(item.endPointKey, rate);
 }
 
 async function updateExchangeRate(): Promise<void> {
@@ -71,28 +73,16 @@ async function updateExchangeRate(): Promise<void> {
   }
   lastTimeUpdateExchangeRateWasCalled = Date.now();
 
+  const ticker = preferredFiatCurrency.endPointKey;
   const lastUpdated = exchangeRates[LAST_UPDATED] as number | undefined;
-  if (lastUpdated && Date.now() - lastUpdated <= 30 * 60 * 1000) {
-    // not updating too often
-    return;
-  }
-  console.log('updating exchange rate...');
+  if (exchangeRates[XNA_PREFIX + ticker] && lastUpdated && Date.now() - lastUpdated <= 30 * 60 * 1000) return;
 
   try {
-    const rate = await getFiatRate(preferredFiatCurrency.endPointKey);
-    exchangeRates[LAST_UPDATED] = Date.now();
-    exchangeRates[XNA_PREFIX + preferredFiatCurrency.endPointKey] = rate;
-    exchangeRates.LAST_UPDATED_ERROR = false;
-
-    try {
-      const exchangeRatesString = JSON.stringify(exchangeRates);
-      await DefaultPreference.setName(GROUP_IO_BLUEWALLET);
-      await DefaultPreference.set(EXCHANGE_RATES_STORAGE_KEY, exchangeRatesString);
-    } catch (error) {
-      await DefaultPreference.clear(EXCHANGE_RATES_STORAGE_KEY);
-      exchangeRates = { LAST_UPDATED_ERROR: false };
-    }
+    const rate = await getFiatRate(ticker);
+    if (preferredFiatCurrency.endPointKey !== ticker) return;
+    await storeRate(ticker, rate);
   } catch (error) {
+    if (preferredFiatCurrency.endPointKey !== ticker) return;
     try {
       await DefaultPreference.setName(GROUP_IO_BLUEWALLET);
       const ratesValue = await DefaultPreference.get(EXCHANGE_RATES_STORAGE_KEY);
@@ -257,15 +247,8 @@ async function restoreSavedPreferredFiatCurrencyAndExchangeFromStorage(): Promis
   await _restoreSavedPreferredFiatCurrencyFromStorage();
 }
 
-async function initCurrencyDaemon(clearLastUpdatedTime: boolean = false): Promise<void> {
-  await _restoreSavedExchangeRatesFromStorage();
-  await _restoreSavedPreferredFiatCurrencyFromStorage();
-
-  if (clearLastUpdatedTime) {
-    exchangeRates[LAST_UPDATED] = 0;
-    lastTimeUpdateExchangeRateWasCalled = 0;
-  }
-
+async function initCurrencyDaemon(): Promise<void> {
+  await restoreSavedPreferredFiatCurrencyAndExchangeFromStorage();
   await updateExchangeRate();
 }
 
@@ -273,13 +256,13 @@ function satoshiToLocalCurrency(satoshi: SatsInput, format: boolean = true): str
   const exchangeRateKey = XNA_PREFIX + preferredFiatCurrency.endPointKey;
   const exchangeRate = exchangeRates[exchangeRateKey];
 
-  if (typeof exchangeRate !== 'number') {
+  if (typeof exchangeRate !== 'number' || !Number.isFinite(exchangeRate) || exchangeRate <= 0) {
     updateExchangeRate();
     return '...';
   }
 
-  const btcAmount = new BigNumber(parseRawSats(satoshi).toString()).dividedBy(100000000);
-  const convertedAmount = btcAmount.multipliedBy(exchangeRate);
+  const xnaAmount = new BigNumber(parseRawSats(satoshi).toString()).dividedBy(100000000);
+  const convertedAmount = xnaAmount.multipliedBy(exchangeRate);
   let formattedAmount: string;
 
   if (convertedAmount.isGreaterThanOrEqualTo(0.005) || convertedAmount.isLessThanOrEqualTo(-0.005)) {
@@ -298,8 +281,8 @@ function satoshiToLocalCurrency(satoshi: SatsInput, format: boolean = true): str
   }
 }
 
-function XNAToLocalCurrency(bitcoin: BigNumber.Value): string {
-  const sat = xnaToSats(new BigNumber(bitcoin).toFixed());
+function XNAToLocalCurrency(xna: BigNumber.Value): string {
+  const sat = xnaToSats(new BigNumber(xna).toFixed());
   return satoshiToLocalCurrency(sat);
 }
 
@@ -343,28 +326,20 @@ function satoshiToXNA(satoshi: SatsInput): string {
   return satsToXna(parseRawSats(satoshi));
 }
 
-function xnaToSatoshi(btc: BigNumber.Value): bigint {
-  return xnaToSats(new BigNumber(btc).toFixed());
-}
-
 function fiatToXNA(fiatFloat: string | number): string {
   const exchangeRateKey = XNA_PREFIX + preferredFiatCurrency.endPointKey;
   const exchangeRate = exchangeRates[exchangeRateKey];
 
-  if (typeof exchangeRate !== 'number') {
+  if (typeof exchangeRate !== 'number' || !Number.isFinite(exchangeRate) || exchangeRate <= 0) {
     throw new Error('Exchange rate not available');
   }
 
-  const btcAmount = new BigNumber(fiatFloat).dividedBy(exchangeRate);
-  return btcAmount.toFixed(8, BigNumber.ROUND_DOWN);
+  const xnaAmount = new BigNumber(fiatFloat).dividedBy(exchangeRate);
+  return xnaAmount.toFixed(8, BigNumber.ROUND_DOWN);
 }
 
 function getCurrencySymbol(): string {
   return preferredFiatCurrency.symbol;
-}
-
-function formatXNA(btc: BigNumber.Value): string {
-  return new BigNumber(btc).toFormat(8);
 }
 
 function _setPreferredFiatCurrency(currency: FiatUnitType): void {
@@ -384,7 +359,6 @@ export {
   _setPreferredFiatCurrency,
   _setSkipUpdateExchangeRate,
   XNAToLocalCurrency,
-  xnaToSatoshi,
   EXCHANGE_RATES_STORAGE_KEY,
   fiatToXNA,
   getCurrencySymbol,
@@ -399,5 +373,4 @@ export {
   satoshiToLocalCurrency,
   setPreferredCurrency,
   updateExchangeRate,
-  formatXNA,
 };
