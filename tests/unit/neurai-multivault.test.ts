@@ -1,0 +1,429 @@
+import { Buffer } from 'buffer';
+import { BlueURDecoder } from '../../blue_modules/ur';
+import { encodeNeuraiPaymentUri } from '../../class/neurai-uri-match';
+import { vaultFrames, scanValue } from '../../screen/wallets/multivault/UI';
+import {
+  computeTxid,
+  createOwnerAssetIssueOutput,
+  createUnsignedTransaction,
+  createXnaOutput,
+  estimateTransactionSize,
+  parseTransaction,
+  type SerializedTxOutput,
+} from '@neuraiproject/neurai-create-transaction';
+import { getAddressPair } from '@neuraiproject/neurai-key';
+import { TESTNET_GENESIS_HASH } from '@neuraiproject/neurai-rpc';
+import type { NeuraiBackend } from '../../blue_modules/neurai/NeuraiBackend';
+import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
+import { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
+import { inspectSignPsbt } from '../../blue_modules/neurai/connect/psbt';
+import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
+import {
+  address,
+  announcement,
+  createVault,
+  emissionCost,
+  groupRoles,
+  parseVault,
+  readAnnouncement,
+} from '../../blue_modules/neurai/multivault/policy';
+import { COIN, marker, connectVault } from '../../blue_modules/neurai/multivault/chain';
+import { prepareIssue, signIssue, remaining, transfer } from '../../blue_modules/neurai/multivault/transactions';
+import { discoverGroups, snapshot } from '../../blue_modules/neurai/multivault/records';
+import {
+  MAX_PROPOSAL_CHARS,
+  encodeProposal,
+  parseProposal,
+  recheck,
+  propose,
+  inspect,
+  signProposal,
+  finalizeProposal,
+  merge,
+} from '../../blue_modules/neurai/multivault/proposals';
+
+const seed = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const recv = (i: number, main = false) => getAddressPair(main ? 'xna-legacy' : 'xna-legacy-test', seed, 0, i).external.address;
+const ext = createVault({ roles: ['CARL!', 'ALICE!', 'BOB!'], payments: 2 });
+const root = '&GRUPO';
+const roles = groupRoles(root, 5);
+const v = createVault({ root, roles, payments: 3, admins: [roles[0], roles[2], roles[4]], required: 2 });
+
+function fixture() {
+  const rows: {
+    address: string;
+    assetName: string;
+    txid: string;
+    outputIndex: number;
+    height: number;
+    satoshis: string;
+    script: string;
+    hex: string;
+  }[] = [];
+  const add = (dest: string, assetName: string, sats: bigint, output: SerializedTxOutput, extra: SerializedTxOutput[] = []) => {
+    const hex = createUnsignedTransaction({
+      version: 2,
+      inputs: [{ txid: 'ff'.repeat(32), vout: rows.length }],
+      outputs: [output, ...extra],
+    });
+    rows.push({
+      address: dest,
+      assetName,
+      txid: computeTxid(hex),
+      outputIndex: 0,
+      height: 10,
+      satoshis: String(sats),
+      script: output.scriptPubKeyHex,
+      hex,
+    });
+  };
+  const cash = (dest: string, n = 8n) => add(dest, 'XNA', COIN * n, createXnaOutput(dest, COIN * n));
+  const role = (dest: string, name: string) => add(dest, name, COIN, createOwnerAssetIssueOutput(dest, name, marker));
+  const rpc = jest.fn(async (method: string, params: any[]) => {
+    const [arg] = params;
+    const row = rows.find(r => r.txid === arg);
+    switch (method) {
+      case 'getblockhash':
+        return TESTNET_GENESIS_HASH;
+      case 'getblockchaininfo':
+        return { chain: 'test', asset_marker: 'xna' };
+      case 'getaddressutxos':
+        return rows.filter(
+          r => arg.addresses.includes(r.address) && (arg.assetName === '*' ? r.assetName !== 'XNA' : r.assetName === arg.assetName),
+        );
+      case 'listaddressesbyasset':
+        return Object.fromEntries(rows.filter(r => r.assetName === arg).map(r => [r.address, 1]));
+      case 'getrawtransaction':
+        return params[1] ? { confirmations: 2 } : row?.hex;
+      case 'gettxout':
+        return row ? { confirmations: 1, scriptPubKey: { hex: row.script } } : null;
+      case 'getassetdata':
+        return null;
+      case 'testmempoolaccept':
+        return [{ allowed: 0, 'reject-reason': 'test rejection' }];
+      default:
+        throw new Error(method);
+    }
+  });
+  const backend = { chain: 'xna-test', kind: 'wss', rpc, broadcast: jest.fn() } as unknown as NeuraiBackend;
+  return { rows, backend, add, role, cash, rpc };
+}
+
+describe('MultiVault policy and chain identity', () => {
+  it('decodes an independent role set in canonical order and rejects corruption', () => {
+    expect(ext.pay.roles).toEqual(['ALICE!', 'BOB!', 'CARL!']);
+    expect(parseVault(ext.code)).toEqual(ext);
+    expect(() => parseVault(ext.code + 'f')).toThrow();
+    expect(() => parseVault(v.code.replace('TldWMQ', 'TldWMg'))).toThrow();
+    expect(emissionCost(ext, false)).toBe(0n);
+  });
+  it.each(['ALICE', 'ALICE#1', 'ALICE#1!', 'BOB!', 'invalid!', '&A!'])('rejects invalid or repeated role %s', role => {
+    expect(() => createVault({ roles: [role, 'BOB!'], payments: 2 })).toThrow();
+  });
+  it('accepts the wallet receive QR for role assignment and a P2AH address for deposits', () => {
+    const qr = encodeNeuraiPaymentUri({ address: recv(1), amount: '0.3', label: 'Bob' });
+    expect(scanValue(qr)).toBe(recv(1));
+    expect(scanValue('XNA://' + v.pay.address)).toBe(v.pay.address);
+    expect(NeuraiHDWallet.forNetwork('testnet', seed).isAddressValid(v.pay.address)).toBe(true);
+    expect(scanValue('ALICE!')).toBe('ALICE!');
+  });
+  it('encodes subsets across both bytes and distinguishes policies', () => {
+    const owners = groupRoles('TREASURY', 16);
+    const a = createVault({ root: 'TREASURY', roles: owners, payments: 4, admins: [owners[15], owners[0]], required: 2 });
+    expect(readAnnouncement([announcement(a)])).toEqual(a);
+    expect(a.pay.address).not.toEqual(a.admin!.address);
+    const equal = createVault({ root, roles, payments: 3, admins: roles, required: 3 });
+    expect(equal.pay.address).toBe(equal.admin!.address);
+    expect(() => createVault({ root, roles, payments: 2, admins: ['ALICE!'], required: 1 })).toThrow();
+    expect(() => createVault({ root, roles, payments: 2, admins: roles.slice(0, 2), required: 3 })).toThrow();
+    expect(emissionCost(a, false)).toEqual(4200n * COIN);
+    expect(emissionCost(v, false)).toEqual(60n * COIN);
+    expect(emissionCost(v, true)).toEqual(50n * COIN);
+  });
+  it('rejects mainnet, other genesis and Electrum instead of silently switching', async () => {
+    const { backend, rpc } = fixture();
+    expect(() => address(recv(1, true))).toThrow();
+    expect(() => address(v.pay.address, true)).toThrow();
+    await expect(connectVault({ ...backend, chain: 'xna' })).rejects.toThrow();
+    await expect(connectVault({ ...backend, kind: 'electrum' })).rejects.toThrow();
+    expect(rpc).not.toHaveBeenCalled();
+    rpc.mockResolvedValueOnce('00'.repeat(32));
+    await expect(connectVault(backend)).rejects.toThrow();
+  });
+  it('keeps vault state inside the testnet wallet and discards data from another genesis', () => {
+    const w = NeuraiHDWallet.forNetwork('testnet', seed);
+    w.multiVaults = [{ label: 'Example', code: v.code, proposals: [] }];
+    const saved = JSON.stringify(w);
+    expect((NeuraiHDWallet.fromJson(saved) as unknown as NeuraiHDWallet).multiVaults).toEqual(w.multiVaults);
+    expect((NeuraiHDWallet.fromJson(saved.replace(TESTNET_GENESIS_HASH, 'old')) as unknown as NeuraiHDWallet).multiVaults).toBeUndefined();
+  });
+});
+
+it('discovers and checks root custody, counts balances separately and enforces the admin subset', async () => {
+  const { backend, cash, role, add, rows } = fixture();
+  const chain = await connectVault(backend);
+  const admin = v.admin!.address;
+  roles.forEach((name, i) => role(recv(i), name));
+  cash(v.pay.address, 8n);
+  cash(admin, 40n);
+  add(admin, root + '!', COIN, transfer(admin, root + '!'), [announcement(v)]);
+  expect(await discoverGroups(chain, [recv(0)])).toEqual([v]);
+  expect(await discoverGroups(chain, [recv(0)], roles[0])).toEqual([v]);
+  expect(await discoverGroups(chain, [recv(0)], roles[1])).toEqual([]);
+  expect(await snapshot(chain, v)).toMatchObject({ funds: 8n * COIN, reserve: 40n * COIN, rootMatches: true });
+  const request = { kind: 'issue', name: root + '/R06', to: recv(8) } as const;
+  await expect(propose(chain, v, request, roles.slice(0, 2))).rejects.toThrow();
+  const p = await propose(chain, v, request, [roles[2], roles[0]]);
+  expect((await inspect(chain, v, p)).burn).toBe(10n * COIN);
+  rows[rows.length - 1].address = recv(2);
+  await expect(chain.discover(root)).rejects.toThrow();
+});
+
+it('signs the reviewed last issuance with an HD wallet and returns the parent only to the administrative policy', async () => {
+  const { backend, cash, add } = fixture();
+  const chain = await connectVault(backend);
+  const wallet = NeuraiHDWallet.forNetwork('testnet', seed);
+  wallet.setBackend(backend);
+  const [own] = await wallet.getAddressesAsync();
+  cash(own, 70n);
+  add(own, root + '!', COIN, transfer(own, root + '!'));
+  const f = { existing: true, txids: Array(4).fill('00'.repeat(32)), destinations: roles.map((_, i) => recv(i)) };
+  f.txids[3] = (await chain.holder(root + '!')).txid;
+  expect(remaining(v, f)).toEqual([root + '/R05']);
+  const review = await prepareIssue(chain, wallet, v, f);
+  await expect(signIssue(chain, wallet, v, f, '00'.repeat(32))).rejects.toThrow();
+  const signed = await signIssue(chain, wallet, v, f, review.txid);
+  const tx = parseTransaction(signed.hex);
+  expect(readAnnouncement(tx.outputs)).toEqual(v);
+  expect(tx.outputs).toContainEqual(transfer(v.admin!.address, root + '!'));
+  expect(tx.outputs.at(-2)).toEqual(createOwnerAssetIssueOutput(recv(4), roles[4], marker));
+  expect(tx.inputs.every(i => i.scriptSigHex)).toBeTruthy();
+  expect(backend.broadcast).not.toHaveBeenCalled();
+});
+
+it('merges independent HD and ECDSA signatures, rejects tampering and spent inputs and never broadcasts on rejection', async () => {
+  const { backend, cash, role, rows } = fixture();
+  const chain = await connectVault(backend);
+  const a = NeuraiHDWallet.forNetwork('testnet', seed);
+  const b = NeuraiECDSAWallet.forNetwork('testnet', seed);
+  a.setBackend(backend);
+  b.setBackend({ ...backend, chain: 'xna-ecdsa-test' });
+  const [alice] = await a.getAddressesAsync(),
+    [bob] = await b.getAddressesAsync();
+  cash(ext.pay.address);
+  role(alice, 'ALICE!');
+  role(bob, 'BOB!');
+  role(recv(7), 'CARL!');
+  const request = { kind: 'payment', amount: '100000000', to: recv(8) } as const;
+  const p = await propose(chain, ext, request, ['BOB!', 'ALICE!']);
+  const copy = parseProposal(ext, encodeProposal(p));
+  expect(copy).toEqual(p);
+  await expect(inspect(chain, ext, { ...p, action: { ...request, to: recv(2) } })).rejects.toThrow();
+  await expect(inspect(chain, ext, { ...p, action: { ...request, amount: '1' } })).rejects.toThrow();
+  expect(() => parseProposal(v, encodeProposal(p))).toThrow();
+  expect(() => parseProposal(ext, encodeProposal({ ...p, points: [p.points[0], p.points[0], p.points[2]] }))).toThrow();
+  const first = await signProposal(chain, ext, p, a);
+  await expect(signProposal(chain, ext, first, a)).rejects.toThrow();
+  await expect(finalizeProposal(chain, ext, first)).rejects.toThrow();
+  const second = await signProposal(chain, ext, copy, b);
+  const merged = merge(first, second);
+  const frames = vaultFrames(encodeProposal(merged));
+  expect(frames.length).toBeGreaterThan(1);
+  const decoder = new BlueURDecoder();
+  frames.reverse().forEach(frame => decoder.receivePart(frame));
+  expect(decoder.isComplete()).toBe(true);
+  expect(parseProposal(ext, decoder.toString())).toEqual(merged);
+  await expect(inspect(chain, ext, { ...merged, signatures: [second.signatures[1], first.signatures[0]] })).rejects.toThrow();
+  const { hex } = await finalizeProposal(chain, ext, merged);
+  const tx = parseTransaction(hex);
+  expect(tx.outputs).toContainEqual(createXnaOutput(request.to, COIN));
+  expect(tx.outputs).toContainEqual(transfer(alice, 'ALICE!'));
+  expect(tx.outputs).toContainEqual(transfer(bob, 'BOB!'));
+  expect(tx.inputs[0].witness?.at(-1)).toBe(ext.pay.script);
+  expect(Buffer.from(tx.inputs[1].scriptSigHex, 'hex').length).toBeGreaterThan(0);
+  await expect(chain.publish(hex)).rejects.toThrow('test rejection');
+  expect(backend.broadcast).not.toHaveBeenCalled();
+  rows.shift();
+  await expect(inspect(chain, ext, merged)).rejects.toThrow();
+});
+
+it('requires a new review after a role is transferred, and rejects superseded policies with the same admin address', async () => {
+  const { backend, role, cash, add, rows } = fixture();
+  const chain = await connectVault(backend);
+  const admin = v.admin!;
+  roles.forEach((name, i) => role(recv(i), name));
+  cash(admin.address, 45n);
+  const announce = (policy: typeof v) => add(admin.address, root + '!', COIN, transfer(admin.address, root + '!'), [announcement(policy)]);
+  announce(v);
+  const next = createVault({ root, roles, payments: 4, admins: admin.roles, required: admin.required });
+  expect(next.admin?.address).toBe(admin.address);
+  const p = await propose(chain, v, { kind: 'migrate', next: next.code }, [roles[0], roles[2]]);
+  const reviewed = await inspect(chain, v, p);
+  expect(reviewed.nextHolders).toEqual(roles.map((_, i) => recv(i)));
+  rows.splice(1, 1);
+  role(recv(8), roles[1]);
+  await expect(recheck(chain, v, p, reviewed.nextHolders)).rejects.toThrow('Role holders have changed');
+  rows.splice(
+    rows.findIndex(row => row.assetName === root + '!'),
+    1,
+  );
+  announce(next);
+  await expect(propose(chain, v, { kind: 'issue', name: root + '/R06', to: recv(9) }, [roles[0], roles[2]])).rejects.toThrow(
+    'Root policy has changed',
+  );
+});
+
+it('allows payments by an available quorum while a different owner is unavailable', async () => {
+  const { backend, role, cash } = fixture();
+  const chain = await connectVault(backend);
+  role(recv(1), 'ALICE!');
+  role(recv(2), 'BOB!');
+  cash(ext.pay.address);
+  const state = await snapshot(chain, ext);
+  expect(state.unavailable).toEqual(['CARL!']);
+  await expect(chain.roles(ext)).rejects.toThrow('CARL!');
+  const p = await propose(chain, ext, { kind: 'payment', amount: '100000000', to: recv(9) }, ['ALICE!', 'BOB!']);
+  expect((await inspect(chain, ext, p)).participants.map(c => c.asset)).toEqual(['ALICE!', 'BOB!']);
+});
+
+it('checks the complete issuance budget before the first burn', async () => {
+  const { backend, cash } = fixture();
+  const wallet = NeuraiHDWallet.forNetwork('testnet', seed);
+  wallet.setBackend(backend);
+  const chain = await connectVault(backend);
+  const [addr] = await wallet.getAddressesAsync();
+  cash(addr, 60n);
+  const formation = { existing: false, txids: [], destinations: roles.map((_, i) => recv(i)) };
+  await expect(prepareIssue(chain, wallet, v, formation)).rejects.toThrow('Insufficient funds for all issues');
+  cash(addr, 1n);
+  expect((await prepareIssue(chain, wallet, v, formation)).name).toBe(root);
+  expect(backend.broadcast).not.toHaveBeenCalled();
+});
+
+it('distinguishes a missing issuance from one in the mempool or a network failure', async () => {
+  const { backend, rpc } = fixture();
+  const chain = await connectVault(backend);
+  const id = 'aa'.repeat(32);
+  rpc.mockRejectedValueOnce(new Error('No such mempool or blockchain transaction.'));
+  expect(await chain.status(id)).toBe('unknown');
+  rpc.mockRejectedValueOnce(new Error('timeout'));
+  await expect(chain.status(id)).rejects.toThrow('timeout');
+  rpc.mockResolvedValueOnce({ confirmations: 0 });
+  expect(await chain.status(id)).toBe('pending');
+  expect(await chain.confirmed(id)).toBe(true);
+});
+
+describe('MultiVault with strict PQ testnet addresses', () => {
+  async function setup() {
+    const data = fixture();
+    const backend: NeuraiBackend = { ...data.backend, chain: 'xna-pq-test' };
+    const chain = await connectVault(backend);
+    const wallet = NeuraiPQWallet.forNetwork('testnet', seed);
+    wallet.setBackend(backend);
+    const [alice] = await wallet.getAddressesAsync();
+    return { ...data, backend, chain, wallet, alice };
+  }
+
+  it('creates a group with a PQ issuer, signs both the fee and parent, then returns the parent to the vault', async () => {
+    const { chain, wallet, alice, cash, add, backend } = await setup();
+    expect(alice).toMatch(/^tpq1z/);
+    expect(address(alice, true)).toBe(alice);
+    expect(scanValue(encodeNeuraiPaymentUri({ address: alice }))).toBe(alice);
+    const destinations = roles.map((_, i) => (i === 4 ? alice : recv(i)));
+    cash(alice, 70n);
+    const first = { existing: false, txids: [], destinations };
+    const tx = await prepareIssue(chain, wallet, v, first);
+    const rootTx = await signIssue(chain, wallet, v, first, tx.txid);
+    expect(parseTransaction(rootTx.hex).inputs[0].witness?.[2]).toHaveLength(2 * 1313);
+    add(alice, root + '!', COIN, transfer(alice, root + '!'));
+    const last = { existing: true, txids: Array(4).fill((await chain.holder(root + '!')).txid), destinations };
+    const reviewed = await prepareIssue(chain, wallet, v, last);
+    const { hex } = await signIssue(chain, wallet, v, last, reviewed.txid);
+    const parsed = parseTransaction(hex);
+    expect(parsed.inputs).toHaveLength(2);
+    expect(parsed.inputs.every(i => i.witness?.[1].length === 2 * 2421)).toBe(true);
+    expect(parsed.outputs.at(-2)).toEqual(createOwnerAssetIssueOutput(alice, roles[4], marker));
+    expect(parsed.outputs).toContainEqual(transfer(v.admin!.address, root + '!'));
+    expect(readAnnouncement(parsed.outputs)).toEqual(v);
+    expect(reviewed.fee).toBeGreaterThanOrEqual(BigInt(estimateTransactionSize(hex).vsize) * 1200n);
+    expect(backend.broadcast).not.toHaveBeenCalled();
+  });
+
+  it.each(['ecdsa', 'pq'] as const)('combines PQ and %s signers and rejects tampering before signing or finalizing', async kind => {
+    const { chain, wallet, alice, backend, cash, role } = await setup();
+    const b = kind === 'pq' ? NeuraiPQWallet.forNetwork('testnet', seed, 'bob') : NeuraiECDSAWallet.forNetwork('testnet', seed);
+    b.setBackend({ ...backend, chain: kind === 'pq' ? 'xna-pq-test' : 'xna-ecdsa-test' });
+    const [bob] = await b.getAddressesAsync();
+    cash(ext.pay.address);
+    role(alice, 'ALICE!');
+    role(bob, 'BOB!');
+    const p = await propose(chain, ext, { kind: 'payment', amount: String(COIN), to: alice }, ['ALICE!', 'BOB!']);
+    const review = await inspect(chain, ext, p);
+    expect(() => inspectSignPsbt({ psbt: review.psbt, signInputs: [{ address: alice, index: review.offset }] }, wallet, true)).toThrow(
+      /Neurai Connect/,
+    );
+    const first = parseProposal(ext, encodeProposal(await signProposal(chain, ext, p, wallet)));
+    await expect(finalizeProposal(chain, ext, first)).rejects.toThrow('Not enough signatures');
+    const sig = first.signatures[0];
+    if (!sig || !('pq' in sig)) throw Error('Expected a PQ signature');
+    const corrupt = (index: number) => {
+      const bytes = Buffer.from(sig.pq, 'base64');
+      bytes[index] = (bytes[index] + 1) % 256;
+      return { ...first, signatures: [{ pq: bytes.toString('base64') }, null] };
+    };
+    expect(() => parseProposal(ext, encodeProposal(corrupt(0)))).toThrow('Invalid PQ signature');
+    expect(() => parseProposal(ext, encodeProposal(corrupt(3733)))).toThrow('Invalid PQ signature');
+    expect(() => parseProposal(ext, encodeProposal({ ...first, signatures: [{ ...sig, signatureHex: '01' }, null] }))).toThrow(
+      'Unexpected PQ',
+    );
+    await expect(inspect(chain, ext, corrupt(1))).rejects.toThrow('commitment');
+    await expect(signProposal(chain, ext, corrupt(1500), b)).rejects.toThrow('verification failed');
+    const second = await signProposal(chain, ext, p, b);
+    const merged = merge(first, second);
+    await expect(finalizeProposal(chain, ext, merge(corrupt(1400), second))).rejects.toThrow('verification failed');
+    await expect(inspect(chain, ext, { ...merged, signatures: [...merged.signatures].reverse() })).rejects.toThrow();
+    for (const signed of [merged, await signProposal(chain, ext, first, b), await signProposal(chain, ext, second, wallet)]) {
+      const { hex } = await finalizeProposal(chain, ext, signed);
+      const tx = parseTransaction(hex);
+      expect(tx.outputs).toContainEqual(transfer(alice, 'ALICE!'));
+      expect(tx.outputs).toContainEqual(transfer(bob, 'BOB!'));
+      expect(tx.inputs[1].witness).toEqual(['01', expect.stringMatching(/01$/), expect.stringMatching(/^05/), '51']);
+      expect(tx.inputs[2].witness?.[2]).toHaveLength(kind === 'pq' ? 2626 : 66);
+      expect(review.fee).toBeGreaterThanOrEqual(BigInt(estimateTransactionSize(hex).vsize) * 1200n);
+    }
+    expect(backend.broadcast).not.toHaveBeenCalled();
+  });
+
+  it('round-trips 16 signed PQ roles through the animated QR and text formats', async () => {
+    const { chain, wallet, alice, cash, role, rows } = await setup();
+    const owners = groupRoles('TEAM', 16);
+    const group = createVault({ roles: owners, payments: owners.length });
+    cash(group.pay.address);
+    // A wallet can accumulate more than one vote through transfers.
+    owners.forEach(name => role(alice, name));
+    const p = await propose(chain, group, { kind: 'payment', amount: String(COIN), to: recv(1) }, owners);
+    const signed = await signProposal(chain, group, p, wallet);
+    const text = encodeProposal(signed);
+    expect(text.length).toBeGreaterThan(79000);
+    expect(text.length).toBeLessThan(MAX_PROPOSAL_CHARS);
+    expect(() => parseProposal(group, text.padEnd(MAX_PROPOSAL_CHARS + 1))).toThrow();
+    const decoder = new BlueURDecoder();
+    vaultFrames(text)
+      .reverse()
+      .forEach(frame => decoder.receivePart(frame));
+    expect(decoder.isComplete()).toBe(true);
+    const roundTrip = parseProposal(group, decoder.toString());
+    expect(roundTrip).toEqual(signed);
+    const { hex } = await finalizeProposal(chain, group, roundTrip);
+    const tx = parseTransaction(hex);
+    expect(tx.inputs).toHaveLength(17);
+    // Reusing a role after a large payment must keep the previous txid and
+    // owner output without embedding all previous witnesses again.
+    const txid = computeTxid(hex);
+    rows.push({ ...rows[1], txid, outputIndex: 2, hex, script: tx.outputs[2].scriptPubKeyHex });
+    const coin = await chain.coin({ txid, vout: 2 });
+    expect(coin.asset).toBe(owners[0]);
+    expect(computeTxid(coin.previousTx)).toBe(txid);
+    expect(coin.previousTx.length).toBeLessThan(hex.length / 10);
+  });
+});

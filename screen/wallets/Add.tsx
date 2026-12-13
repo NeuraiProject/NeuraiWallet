@@ -5,6 +5,7 @@
  * runs behind the Neurai loader, then the words are shown to back them up.
  */
 import React, { useCallback, useState } from 'react';
+import { useRoute, type RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Keyboard, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
@@ -71,10 +72,9 @@ const WalletsAdd: React.FC = () => {
 
   const [label, setLabel] = useState('');
   const [walletKind, setWalletKind] = useState<WalletKind>('legacy');
-  // Always mainnet by default, whatever network the home screen is showing:
-  // creating real-money wallets is the common case and testnet is a deliberate
-  // choice.
-  const [network, setNetwork] = useState<NeuraiNetwork>('mainnet');
+  // Only an explicit testnet flow (MultiVault) overrides the mainnet default.
+  const route = useRoute<RouteProp<AddWalletStackParamList, 'AddWallet'>>();
+  const [network, setNetwork] = useState<NeuraiNetwork>(route.params?.initialNetwork ?? 'mainnet');
   const [isLoading, setIsLoading] = useState(false);
 
   const createWallet = useCallback(async () => {
@@ -183,6 +183,16 @@ const WalletsAdd: React.FC = () => {
                 onPress={() => navigate('ImportNeurai')}
                 testID="ImportWallet"
               />
+              {network === 'testnet' && (
+                <SettingsRow
+                  icon="groups"
+                  title="MultiVault"
+                  subtitle={loc.multivault.subtitle}
+                  onPress={() => navigate('MultiVault')}
+                  divider
+                  testID="AddMultiVault"
+                />
+              )}
               <SettingsRow
                 icon={walletKindIconOf('hardware')}
                 title={loc.wallets.add_neurai_hardware}

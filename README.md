@@ -49,6 +49,10 @@ dialogs. The light and dark themes follow the phone or are set in Settings → G
   takes the words on the phone and sends them over USB once.
 * **Neurai Assets** — the native tokens of the chain (root, sub, unique/NFT, owner, restricted,
   qualifier and DePIN assets) are listed per wallet and can be sent from the Send screen.
+* **[MultiVault](FAQ.md#how-do-i-try-multivault-on-testnet)** uses P2AH to let 2–16 owner tokens
+  control a shared testnet address. Use independent owners or create a group with separate
+  approval rules for payments and root administration. HD, ECDSA and PQ software wallets
+  can sign together.
 * **Silent payments (NIP-047)** — ECDSA wallets show a reusable payment code (`nsp1…`, `tnsp1…` on
   testnet) and find the payments made to it. Software wallets can pay a code (XNA only); Legacy
   and PQ coins go in two transactions through the wallet's own ECDSA bridge address, both saved

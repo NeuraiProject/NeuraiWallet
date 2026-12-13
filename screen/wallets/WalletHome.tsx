@@ -372,6 +372,19 @@ const WalletHomeBody: React.FC<BodyProps> = ({
       <HomeActions actions={actions} />
       {neurai && <PendingPaymentCard wallet={neurai} saveToDisk={saveToDisk} refreshKey={refreshing} />}
       <HomeTiles tiles={tiles} />
+      {neurai?.canUseMultiVault() && (
+        <Pressable
+          style={[styles.vaultRow, { backgroundColor: p.card }]}
+          testID="HomeMultiVault"
+          accessibilityRole="button"
+          onPress={() => navigate('AddWalletRoot', { screen: 'MultiVault', params: { walletID } })}
+        >
+          <Icon name="groups" type="material" size={22} color={p.accentText} />
+          <Text style={[styles.sectionTitle, { color: p.ink }]}>MultiVault</Text>
+          <Text style={{ color: p.muted }}>{neurai.multiVaults?.length || loc.multivault.open}</Text>
+          <Icon name="chevron-right" type="material" size={19} color={p.accentText} />
+        </Pressable>
+      )}
       <View style={styles.sectionRow}>
         <Text style={[styles.sectionTitle, { color: p.ink }]} accessibilityRole="header">
           {loc.home.transactions}
@@ -634,6 +647,7 @@ const WalletHome: React.FC = () => {
 export default WalletHome;
 
 const styles = StyleSheet.create({
+  vaultRow: { flexDirection: 'row', alignItems: 'center', columnGap: 10, borderRadius: 16, marginTop: 12, padding: 14 },
   flex: { flex: 1 },
   hidden: { display: 'none' },
   syncBar: {

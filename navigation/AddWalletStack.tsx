@@ -8,7 +8,8 @@ import { withLazySuspense } from './LazyLoadingIndicator';
 import { ScanQRCodeParamList } from './DetailViewStackParamList';
 
 export type AddWalletStackParamList = {
-  AddWallet: undefined;
+  AddWallet: { initialNetwork: 'testnet' } | undefined;
+  MultiVault: { walletID?: string } | undefined;
   PleaseBackup: {
     walletID: string;
   };
@@ -19,6 +20,7 @@ export type AddWalletStackParamList = {
 
 const Stack = createNativeStackNavigator<AddWalletStackParamList>();
 
+const MultiVault = withLazySuspense(lazy(() => import('../screen/wallets/multivault/MultiVault')));
 const WalletsAdd = lazy(() => import('../screen/wallets/Add'));
 const PleaseBackup = lazy(() => import('../screen/wallets/PleaseBackup'));
 const ImportNeurai = lazy(() => import('../screen/wallets/ImportNeurai'));
@@ -41,6 +43,7 @@ const AddWalletStack = () => {
         component={AddComponent}
         options={{ headerShown: false, statusBarStyle: theme.dark ? 'light' : 'dark', title: loc.wallets.add_title }}
       />
+      <Stack.Screen name="MultiVault" component={MultiVault} options={{ headerShown: false, title: 'MultiVault' }} />
       <Stack.Screen
         name="PleaseBackup"
         component={PleaseBackupComponent}

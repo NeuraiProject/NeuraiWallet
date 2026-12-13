@@ -16,6 +16,7 @@ import NeuraiJsWallet from '@neuraiproject/neurai-jswallet';
 import NeuraiKey, { type HDKey } from '@neuraiproject/neurai-key';
 import { getHistory } from '@neuraiproject/neurai-history-list';
 import { parseRawSats, parseMoneySats, satsToXna, amountFromInput, xnaToSats } from '../../blue_modules/neurai/amounts';
+import type { VaultRecord } from '../../blue_modules/neurai/multivault/records';
 import type { AddressChangedEvent, AddressDelta } from '../../blue_modules/neurai/NeuraiBackend';
 import {
   computeTxid,
@@ -389,6 +390,8 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
   singleAddress: boolean;
   /** Testnet genesis the cached chain state belongs to. Persisted; see {@link AbstractNeuraiWallet.fromJson}. */
   testnetGenesis: string;
+  /** Public testnet descriptors and resumable drafts, saved with their wallet. */
+  multiVaults?: VaultRecord[];
   /** Highest chain tip height covered by the last successful transaction scan. Persisted. */
   _lastTxBlockHeight: number;
   /** Cached `IHistoryItem[]` for the wallet list view. Persisted to disk so
@@ -515,6 +518,7 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
   }
 
   protected discardTestnetChainState(): void {
+    this.multiVaults = undefined;
     // Their transactions belong to the chain that was reset.
     this._chainedSends = [];
     this.balance = 0n;
@@ -546,6 +550,7 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
     if (network === this.network) return;
     this._enforceChainKind(network);
     this.network = network;
+    this.multiVaults = undefined;
     this.resetBackend();
     this._engine = null;
     this._enginePromise = null;
@@ -575,6 +580,16 @@ export abstract class AbstractNeuraiWallet extends AbstractWallet {
 
   getNetwork(): NeuraiChainType {
     return this.network;
+  }
+
+  /** MultiVault uses software signing of owner inputs on testnet. */
+  canUseMultiVault(): boolean {
+    return (
+      isTestnetChain(this.network) &&
+      !this.use_with_hardware_wallet &&
+      (this.walletKind === 'legacy' || this.walletKind === 'ecdsa' || this.walletKind === 'pq') &&
+      !!this.secret
+    );
   }
 
   getNeuraiNetwork(): NeuraiNetwork {
