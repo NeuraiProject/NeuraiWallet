@@ -1,5 +1,15 @@
 {
   "multivault": {
+    "contract": "Payment contract",
+    "contractQR": "Show payment address QR",
+    "addressOnly": "Address only. Before depositing, check the roles and compare the vault fingerprint with the group.",
+    "copyFingerprint": "Copy vault fingerprint",
+    "overview": "Overview",
+    "proposalTab": "Proposals",
+    "settingsTab": "Settings",
+    "allPayRoles": "All payment roles",
+    "adminAddress": "Administration address",
+    "balance": "Confirmed balance",
     "add": "Add MultiVault",
     "openVault": "Open {name} in {wallet}",
     "vaultMissing": "This vault is unavailable. Check the wallet and its saved descriptor.",

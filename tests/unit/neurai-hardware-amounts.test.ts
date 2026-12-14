@@ -1,9 +1,11 @@
 import { Transaction, Psbt } from 'bitcoinjs-lib';
+import { createXnaOutput } from '@neuraiproject/neurai-create-transaction';
 import { NeuraiESP32, INeuraiTransport, encodeDestinationScript } from '@neuraiproject/neurai-sign-esp32/react-native';
 import { NeuraiHardwareWallet } from '../../class/wallets/neurai-hardware-wallet';
 import { getPQAddress, getPQAuthScriptAddress } from '@neuraiproject/neurai-key';
 import { deriveHdAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
 import { RpcBackend } from '../../blue_modules/neurai/RpcBackend';
+import { createVault } from '../../blue_modules/neurai/multivault/policy';
 
 // The generic AuthScript witness v1 (`tnc1p…`) address of a NeuraiHW PQ wallet
 // added with firmware up to 0.2.7; current firmware still signs its inputs.
@@ -71,6 +73,16 @@ function recordingDevice(capabilities?: string[]) {
   };
   return { device: new NeuraiESP32({ transport }), sendCommandHeartbeat };
 }
+
+it.each(['legacy', 'pq'] as const)('builds a %s NeuraiHW payment to a testnet MultiVault', async kind => {
+  const { wallet } = fixture(500000000n, kind, kind === 'pq' ? deviceStrictPqAddress() : undefined);
+  const { pay } = createVault({ roles: ['ALICE!', 'BOB!'], payments: 2 });
+  expect(wallet.isAddressValid(pay.address)).toBe(true);
+  const draft = await wallet.buildUnsignedSend(pay.address, 100000000n, { feeRate: 1 });
+  const [output] = kind === 'pq' ? Transaction.fromHex(draft.rawTxHex!).outs : Psbt.fromBase64(draft.psbtBase64!).txOutputs;
+  expect(Buffer.from(output.script).toString('hex')).toBe(createXnaOutput(pay.address, 100000000n).scriptPubKeyHex);
+  expect(output.value).toBe(100000000n);
+});
 
 test.each([false, true])('builds a legacy PSBT with exact odd large prevout and outputs (sendMax=%s)', async sendMax => {
   const total = 10000000000000001n;

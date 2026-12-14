@@ -1,10 +1,12 @@
 import { Transaction, Psbt } from 'bitcoinjs-lib';
+import { createXnaOutput } from '@neuraiproject/neurai-create-transaction';
 import { NeuraiESP32, INeuraiTransport, encodeDestinationScript } from '@neuraiproject/neurai-sign-esp32/react-native';
 import { getAddressByPath, getAddressPair, getHDKey, getPQAuthScriptAddress } from '@neuraiproject/neurai-key';
 import { signPsbt } from '@neuraiproject/neurai-sign-transaction';
 import { NeuraiHardwareWallet } from '../../class/wallets/neurai-hardware-wallet';
 import { deriveHdAddress } from '../../blue_modules/neurai-hw/xpubDerivation';
 import { RpcBackend } from '../../blue_modules/neurai/RpcBackend';
+import { createVault } from '../../blue_modules/neurai/multivault/policy';
 
 // A NeuraiHW in ECDSA mode (strict witness v3, m/84') set up with these words
 // on testnet. The values are what the firmware reports (ESP32-testing
@@ -132,6 +134,19 @@ describe('NeuraiHardwareWallet in ECDSA mode', () => {
     await expect(wallet.getReceiveAddressAsync()).resolves.toBe(DEVICE_ADDRESS);
     await expect(wallet.getChangeAddressAsync()).resolves.toBe(getAddressPair('xna-test', MNEMONIC, 0, 0).internal.address);
     expect(wallet.getCachedAddresses().every(a => a.startsWith('tnq1r'))).toBe(true);
+  });
+
+  it('signs a testnet MultiVault deposit with the simulated ECDSA device', async () => {
+    const wallet = ecdsaWallet();
+    withFunds(wallet, 500000000n);
+    const { pay } = createVault({ roles: ['ALICE!', 'BOB!'], payments: 2 });
+    expect(wallet.isAddressValid(pay.address)).toBe(true);
+    const draft = await wallet.buildUnsignedSend(pay.address, 100000000n, { feeRate: 1 });
+    const { device } = signingDevice();
+    const { signedHex } = await wallet.signWithDevice(device, draft);
+    const [output] = Transaction.fromHex(signedHex).outs;
+    expect(Buffer.from(output.script).toString('hex')).toBe(createXnaOutput(pay.address, 100000000n).scriptPubKeyHex);
+    expect(output.value).toBe(100000000n);
   });
 
   it('spends a witness v3 output through sign_psbt and finalizes the strict witness', async () => {

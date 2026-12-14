@@ -16,7 +16,8 @@ import {
   finalizeProposal,
   isAdmin,
 } from '../../../blue_modules/neurai/multivault/proposals';
-import { Block, Btn, Info, Title, Summary, money, ratio, short, Field, Option, TransferCode, type Run } from './UI';
+import { Block, Btn, Info, Title, money, ratio, short, Field, Option, TransferCode, type Run } from './UI';
+import { Summary } from './VaultOverview';
 import loc from '../../../loc';
 
 export function actionName(kind: Action['kind']) {

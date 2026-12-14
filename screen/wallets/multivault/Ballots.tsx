@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useVaultActivity } from '../../../hooks/useVaultActivity';
+import type { useVaultActivity } from '../../../hooks/useVaultActivity';
 import { useConnectApprovalGate } from '../../../hooks/useConnectApprovalGate';
 import type { TWallet } from '../../../class/wallets/types';
 import { check, type Vault } from '../../../blue_modules/neurai/multivault/policy';
@@ -23,8 +23,14 @@ interface Props {
 }
 export type PublicPage = { review: BallotReview; draft?: boolean } | { recovery: VoteReview };
 
-export function PublicInbox({ wallet, v, run, open }: { open: (page: PublicPage) => void } & Props) {
-  const { results, refresh, failed } = useVaultActivity(wallet, { enabled: true, openCode: v.code });
+export function PublicInbox({
+  wallet,
+  v,
+  run,
+  open,
+  activity,
+}: { open: (page: PublicPage) => void; activity: ReturnType<typeof useVaultActivity> } & Props) {
+  const { results, refresh, failed } = activity;
   const data = results.get(v.code);
   return (
     <Block>

@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { Alert } from 'react-native';
+import { SettingsCard, SettingsRow, SettingsStaticRow, SettingsSwitchRow } from '../../../components/settings/SettingsUI';
+import { useVaultActivity } from '../../../hooks/useVaultActivity';
 import type { TWallet } from '../../../class/wallets/types';
 import { parseVault, type Vault } from '../../../blue_modules/neurai/multivault/policy';
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
@@ -14,13 +16,15 @@ import {
   recheck,
   parseProposal,
 } from '../../../blue_modules/neurai/multivault/proposals';
-import { satsToXna } from '../../../blue_modules/neurai/amounts';
-import { Block, Btn, Info, Option, Title, Summary, money, ratio, short, ImportCode, TransferCode, useStartAtTop, type Run } from './UI';
+import { Block, Btn, Info, Title, ratio, short, ImportCode, TransferCode, useStartAtTop, type Run } from './UI';
 import { Setup } from './Setup';
 import { actionName, Editor, makeProposal, ReviewPanel } from './Proposals';
 import { createBallot, type BallotReview } from '../../../blue_modules/neurai/multivault/ballots';
 import { PublicInbox, PublicReview, type PublicPage } from './Ballots';
 import { VaultChat } from './VaultChat';
+import { VaultHeader, VaultRules, VaultTabs, RemoveVault, type VaultTab } from './VaultOverview';
+import { VaultParticipants, VaultBalance } from './VaultHoldings';
+import { VaultAddressQR } from './VaultAddressQR';
 import { Formation } from './Formation';
 import loc from '../../../loc';
 
@@ -31,19 +35,25 @@ interface Props {
   run: Run;
   save: (r: VaultRecord, extra?: VaultRecord) => Promise<void>;
   remove: () => Promise<void>;
+  setBackToVault: React.Dispatch<React.SetStateAction<(() => void) | undefined>>;
 }
-export function VaultView({ record, wallet, run, save, remove, signers }: Props) {
+export function VaultView({ record, wallet, run, save, remove, signers, setBackToVault }: Props) {
   const v = useMemo(() => parseVault(record.code), [record.code]);
+  const [chatCount, setChatCount] = useState(0);
+  const [tab, select] = useState<VaultTab>('overview');
   const [page, show] = useState<PublicPage>();
   const [state, setState] = useState<Snapshot>();
   const [review, setReview] = useState<Review>();
   const [kind, choose] = useState<Action['kind']>();
   const [next, setNext] = useState<Vault>();
+  const [showAddress, setShowAddress] = useState(false);
   const [sharing, setSharing] = useState<'vault' | 'funds' | 'reserve'>();
   const [importing, setImporting] = useState(false);
   const [checked, confirm] = useState(false);
   const [message, setMessage] = useState('');
-  useStartAtTop([kind, next?.id, sharing, importing, !!page, review?.p.txid, record.formation?.txids.length].join('/'));
+  const subpage = !!(page || review || kind || importing || sharing);
+  const activity = useVaultActivity(wallet, { enabled: !record.formation && !subpage, openCode: v.code });
+  useStartAtTop([tab, kind, next?.id, sharing, importing, !!page, review?.p.txid, record.formation?.txids.length].join('/'));
   const refresh = async () => {
     setState(undefined);
     setSharing(undefined);
@@ -65,14 +75,20 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
     await save({ ...record, proposals: [r.p, ...record.proposals.filter(x => x.txid !== p.txid)] });
     setReview(r);
   };
-  const reset = () => {
+  const reset = useCallback(() => {
     show(undefined);
     setNext(undefined);
     choose(undefined);
     setReview(undefined);
     setSharing(undefined);
     setImporting(false);
-  };
+  }, []);
+  // The header and Android back both return to the tab that opened this page.
+  useLayoutEffect(() => {
+    if (!subpage) return;
+    setBackToVault(() => reset);
+    return () => setBackToVault(undefined);
+  }, [subpage, setBackToVault, reset]);
   const finish = async (txid: string, action?: Action, proposalId?: string) => {
     const extra =
       action?.kind === 'migrate' ? { code: action.next, label: record.label + ' · ' + loc.multivault.updated, proposals: [] } : undefined;
@@ -99,7 +115,7 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
     return (
       <>
         <Formation {...{ v, wallet, record, run, save }} />
-        <Btn title={loc.multivault.remove} onPress={() => erase()} />
+        <RemoveVault onPress={() => erase()} />
       </>
     );
   if (page)
@@ -152,9 +168,16 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
         {back}
       </>
     );
+  const verified = !!state && state.rootMatches && !state.unavailable.length;
+  const canReceive = verified && checked;
+  const participants = state && <VaultParticipants {...{ wallet, state, checked, confirm }} />;
   if (sharing)
     return (
       <>
+        <Title>
+          {sharing === 'vault' ? loc.multivault.shareVault : sharing === 'reserve' ? loc.multivault.adminAddress : loc.multivault.contract}
+        </Title>
+        <Info emphasis>{record.label}</Info>
         <Info warn>
           {sharing === 'vault' ? loc.multivault.keepCopy : sharing === 'reserve' ? loc.multivault.reserveHint : loc.multivault.testOnly}
         </Info>
@@ -166,116 +189,115 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
         {back}
       </>
     );
+
+  const inbox = activity.results.get(v.code);
+  const pending = record.proposals.length + (inbox?.pending.length ?? 0) + (record.chatToken ? chatCount : 0);
   return (
     <>
-      <Block>
-        <Title>{record.label}</Title>
-        {message ? <Info emphasis>{message}</Info> : null}
-        {state && (
-          <>
-            <Title>{money(state.funds)}</Title>
-            {Object.entries(state.assets).map(([name, value]) => (
-              <Info key={name}>
-                {name} · {satsToXna(value)}
-              </Info>
-            ))}
-            {state.reserve !== undefined && (
-              <Info>
-                {loc.multivault.reserve} · {money(state.reserve)}
-              </Info>
-            )}
-            {!state.rootMatches && <Info warn>{loc.multivault.moved}</Info>}
-          </>
-        )}
-        {record.lastTx && (
-          <Info>
-            {loc.multivault.last} · {record.lastTx}
-          </Info>
-        )}
-        <Btn primary={!state} title={state ? loc.multivault.refresh : loc.multivault.verify} onPress={() => run(refresh)} />
-        <Btn title={loc.multivault.shareVault} onPress={() => setSharing('vault')} />
-      </Block>
-      <PublicInbox {...{ wallet, v, run }} open={show} />
-      <Block>
-        <Option
-          multiple
-          title={loc.multivault.watch}
-          on={!!record.watchVotes}
-          select={() => run(() => save({ ...record, watchVotes: !record.watchVotes }))}
+      <VaultHeader v={v} name={record.label} wallet={wallet} onQR={() => setShowAddress(true)} />
+      {showAddress && (
+        <VaultAddressQR
+          name={record.label}
+          address={v.pay.address}
+          checked={canReceive}
+          problem={state && (!state.rootMatches ? loc.multivault.moved : state.unavailable.length ? loc.multivault.unavailable : undefined)}
+          close={() => setShowAddress(false)}
         />
-        <Info>{loc.multivault.watchHint}</Info>
-      </Block>
-      <VaultChat {...{ v, wallet, record, save, run, open }} />
-      <Summary v={v} />
-      {state && (
+      )}
+      <VaultTabs tab={tab} select={select} count={pending} />
+      {!!message && <Info emphasis>{message}</Info>}
+      {tab === 'overview' && (
         <>
-          <Block>
-            <Title>{loc.multivault.participants}</Title>
-            {state.roles.map(c => (
-              <Info key={c.asset} emphasis={wallet.weOwnAddress(c.address)}>
-                {c.asset}
-                {wallet.weOwnAddress(c.address) ? ' · ' + loc.multivault.mine : ''} → {c.address}
-              </Info>
-            ))}
-            {state.unavailable.length > 0 && (
-              <Info warn>
-                {loc.multivault.unavailable} · {state.unavailable.join(', ')}
-              </Info>
-            )}
-            {new Set(state.roles.map(c => c.address)).size !== state.roles.length && <Info warn>{loc.multivault.duplicateWarning}</Info>}
-            <Info warn>{loc.multivault.compare}</Info>
-            <Option multiple title={loc.multivault.agree} on={checked} select={() => confirm(!checked)} />
-          </Block>
-          {checked && (
-            <Block>
-              <Title>{loc.multivault.payments}</Title>
-              {state.rootMatches && !state.unavailable.length && (
-                <Btn title={loc.multivault.receive} primary onPress={() => setSharing('funds')} />
-              )}
-              <Btn title={actionName('payment')} onPress={() => choose('payment')} />
-              <Btn title={actionName('asset')} onPress={() => choose('asset')} />
-              {v.admin && (
-                <>
-                  <Title>{loc.multivault.admin}</Title>
+          <VaultRules v={v} />
+          <VaultBalance state={state} hidden={!!wallet.hideBalance} refresh={() => run(refresh)} />
+          {participants}
+          {state && checked && (
+            <>
+              <SettingsCard>
+                {canReceive && <SettingsRow icon="qr-code-2" title={loc.multivault.receive} onPress={() => setSharing('funds')} />}
+                <SettingsRow icon="north-east" divider={canReceive} title={actionName('payment')} onPress={() => choose('payment')} />
+                <SettingsRow icon="layers" divider title={actionName('asset')} onPress={() => choose('asset')} />
+              </SettingsCard>
+              {v.admin && (state.rootMatches || state.reserve !== undefined) && (
+                <SettingsCard>
                   {state.reserve !== undefined && (
                     <>
-                      <Info>{loc.multivault.reserveHint}</Info>
-                      {state.rootMatches && !state.unavailable.length && (
-                        <Btn title={loc.multivault.fundReserve} onPress={() => setSharing('reserve')} />
+                      <SettingsStaticRow icon="admin-panel-settings" title={loc.multivault.reserve} subtitle={loc.multivault.reserveHint} />
+                      {canReceive && (
+                        <SettingsRow icon="qr-code-2" title={loc.multivault.fundReserve} onPress={() => setSharing('reserve')} />
                       )}
-                      {state.reserve > 0n && <Btn title={actionName('reserve')} onPress={() => choose('reserve')} />}
+                      {state.reserve > 0n && (
+                        <SettingsRow icon="swap-horiz" divider title={actionName('reserve')} onPress={() => choose('reserve')} />
+                      )}
                     </>
                   )}
                   {state.rootMatches && (
                     <>
-                      <Btn title={actionName('issue')} onPress={() => choose('issue')} />
-                      <Btn title={actionName('migrate')} onPress={() => choose('migrate')} />
+                      <SettingsRow
+                        icon="add-circle-outline"
+                        divider={state.reserve !== undefined}
+                        title={actionName('issue')}
+                        onPress={() => choose('issue')}
+                      />
+                      <SettingsRow icon="admin-panel-settings" divider title={actionName('migrate')} onPress={() => choose('migrate')} />
                     </>
                   )}
-                </>
+                </SettingsCard>
               )}
+            </>
+          )}
+          {record.lastTx && (
+            <Block>
+              <Title>{loc.multivault.last}</Title>
+              <Info>{record.lastTx}</Info>
             </Block>
           )}
         </>
       )}
-      <Block>
-        <Title>
-          {loc.multivault.proposals} · {record.proposals.length}
-        </Title>
-        {record.proposals.map(p => (
-          <React.Fragment key={p.txid}>
-            <Btn
-              title={
-                actionName(p.action.kind) + ' · ' + ratio(p.signatures.filter(Boolean).length, p.signatures.length) + ' · ' + short(p.txid)
-              }
-              onPress={() => run(() => open(p))}
+      {tab === 'proposals' && (
+        <>
+          <Block>
+            <Title>
+              {loc.multivault.proposals} · {record.proposals.length}
+            </Title>
+            {record.proposals.map(p => (
+              <React.Fragment key={p.txid}>
+                <Btn
+                  title={
+                    actionName(p.action.kind) +
+                    ' · ' +
+                    ratio(p.signatures.filter(Boolean).length, p.signatures.length) +
+                    ' · ' +
+                    short(p.txid)
+                  }
+                  onPress={() => run(() => open(p))}
+                />
+                <Btn title={loc.multivault.removeProposal} onPress={() => erase(p)} />
+              </React.Fragment>
+            ))}
+            <Btn title={loc.multivault.importProposal} onPress={() => setImporting(true)} />
+          </Block>
+          <PublicInbox {...{ wallet, v, run, activity }} open={show} />
+        </>
+      )}
+      <VaultChat {...{ v, wallet, record, save, run, open }} visible={tab === 'proposals'} onPending={setChatCount} />
+      {tab === 'settings' && (
+        <>
+          <SettingsCard>
+            <SettingsRow icon="ios-share" title={loc.multivault.shareVault} onPress={() => setSharing('vault')} />
+            <SettingsSwitchRow
+              divider
+              icon="notifications-none"
+              title={loc.multivault.watch}
+              subtitle={loc.multivault.watchHint}
+              value={!!record.watchVotes}
+              onValueChange={watchVotes => run(() => save({ ...record, watchVotes }))}
+              switchTestID="VaultWatchVotes"
             />
-            <Btn title={loc.multivault.removeProposal} onPress={() => erase(p)} />
-          </React.Fragment>
-        ))}
-        <Btn title={loc.multivault.importProposal} onPress={() => setImporting(true)} />
-      </Block>
-      <Btn title={loc.multivault.remove} onPress={() => erase()} />
+          </SettingsCard>
+          <RemoveVault onPress={() => erase()} />
+        </>
+      )}
     </>
   );
 }

@@ -1,4 +1,5 @@
 import React from 'react';
+import Clipboard from '@react-native-clipboard/clipboard';
 import { Alert, DeviceEventEmitter, Platform, ScrollView, StyleSheet, TextInput } from 'react-native';
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react-native';
 import { ThemeProvider } from '@react-navigation/native';
@@ -9,6 +10,7 @@ import { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
 import { NeuraiHardwareWallet } from '../../class/wallets/neurai-hardware-wallet';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
+import QRCode from '../../components/QRCode';
 import { BlueDefaultTheme } from '../../components/themes';
 import { createVault, groupRoles, parseVault } from '../../blue_modules/neurai/multivault/policy';
 import HomeWalletsPanel from '../../components/home/HomeWalletsPanel';
@@ -29,6 +31,7 @@ const mockRoute: { params?: { walletID: string; vaultID?: string } } = {};
 const mockStorage: { wallets: TWallet[]; saveToDisk: jest.Mock } = { wallets: [], saveToDisk: jest.fn() };
 const mockIndexed = jest.fn();
 const mockDiscover = jest.fn();
+const mockLookup = jest.fn();
 const mockHeight = jest.fn(async () => 432);
 const mockChatMessages: { sender: string; message: string }[] = [];
 const mockSend = jest.fn();
@@ -60,7 +63,9 @@ jest.mock('../../hooks/useHomeWallet', () => ({
 }));
 jest.mock('../../hooks/context/useStorage', () => ({ useStorage: () => mockStorage }));
 jest.mock('../../hooks/useExtendedNavigation', () => ({ useExtendedNavigation: () => mockNavigation }));
-jest.mock('../../components/QRCode', () => () => null);
+// Native switch implementations are unavailable in the Jest renderer.
+jest.mock('react-native/Libraries/Components/Switch/SwitchNativeComponent', () => 'RCTSwitch');
+jest.mock('react-native/Libraries/Components/Switch/AndroidSwitchNativeComponent', () => 'AndroidSwitch');
 jest.mock('../../hooks/useAppState', () => () => ({ currentAppState: 'active' }));
 jest.mock('../../blue_modules/neurai/multivault/chain', () => ({
   ...jest.requireActual('../../blue_modules/neurai/multivault/chain'),
@@ -68,6 +73,7 @@ jest.mock('../../blue_modules/neurai/multivault/chain', () => ({
     height: mockHeight,
     indexed: mockIndexed,
     discover: mockDiscover,
+    lookupRoles: mockLookup,
     roles: async () => [{ address: 'tAlice' }, { address: 'tBob' }, { address: 'tCarl' }],
   }),
 }));
@@ -313,6 +319,8 @@ describe('MultiVault side menu', () => {
     mockRoute.params = undefined;
     mockStorage.wallets = [];
     mockIndexed.mockResolvedValue([]);
+    mockDiscover.mockResolvedValue(group);
+    mockLookup.mockResolvedValue({ roles: roles.map((asset, index) => ({ asset, address: destinations[index] })), unavailable: [] });
   });
 
   it('exposes Add MultiVault alongside import even before changing the network in Add Wallet/Vault', async () => {
@@ -368,17 +376,160 @@ describe('MultiVault side menu', () => {
     await showWithTheme(<MultiVault />);
     expect(screen.getByText('Treasury')).toBeTruthy();
     expect(screen.getByText(labels.verify)).toBeTruthy();
+    fireEvent.press(screen.getByTestId('VaultTab-settings'));
     expect(screen.getByText(labels.watch)).toBeTruthy();
     expect(screen.queryByText(labels.account)).toBeNull();
     expect(screen.queryByText(labels.create)).toBeNull();
     expect(screen.queryByText(labels.home)).toBeNull();
     expect(first.getAddressesAsync).not.toHaveBeenCalled();
     expect(second.getAddressesAsync).toHaveBeenCalled();
-    await act(async () => press(labels.watch));
+    await act(async () => fireEvent(screen.getByTestId('VaultWatchVotes'), 'valueChange', true));
     expect(second.multiVaults[1].watchVotes).toBe(true);
     expect(first.multiVaults[0].watchVotes).toBeUndefined();
     fireEvent.press(screen.getByTestId('SettingsBackButton'));
     expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes payment and admin contracts and copies the original fingerprint', async () => {
+    const wallet = account('Alice');
+    wallet.multiVaults = [treasury];
+    mockStorage.wallets = [wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+    await showWithTheme(<MultiVault />);
+    const header = within(screen.getByTestId('VaultHeader'));
+    const rules = within(screen.getByTestId('VaultRules'));
+    expect(header.getByText('P2AH · ' + labels.depin)).toBeTruthy();
+    expect(header.getByText('2/3')).toBeTruthy();
+    expect(header.getByText(group.pay.address)).toBeTruthy();
+    expect(rules.getByText('3/3')).toBeTruthy();
+    expect(rules.getByText(group.admin!.address)).toBeTruthy();
+    expect(rules.getByText(labels.unanimous)).toBeTruthy();
+    const fingerprint = group.id.slice(0, 24).toUpperCase();
+    expect(rules.getByText(fingerprint.match(/.{4}/g)!.join(' '))).toBeTruthy();
+    fireEvent.press(screen.getByLabelText(labels.copyFingerprint));
+    expect(Clipboard.setString).toHaveBeenCalledWith(fingerprint);
+    expect(screen.queryByText(labels.watch)).toBeNull();
+    fireEvent.press(screen.getByTestId('VaultTab-proposals'));
+    expect(screen.getByText(labels.importProposal)).toBeTruthy();
+    expect(screen.getByText(labels.linkChat)).toBeTruthy();
+    expect(screen.getByText(labels.refreshVotes)).toBeTruthy();
+    expect(screen.queryByText(labels.remove)).toBeNull();
+  });
+
+  it('identifies a shared administration address and keeps confirmed balances private', async () => {
+    const wallet = account('Private');
+    const members = groupRoles('TEAM', 3);
+    const v = createVault({ root: 'TEAM', roles: members, payments: 2, admins: members, required: 2 });
+    wallet.hideBalance = true;
+    wallet.multiVaults = [{ ...treasury, code: v.code }];
+    mockStorage.wallets = [wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: v.id };
+    mockDiscover.mockResolvedValue(v);
+    mockLookup.mockResolvedValue({ roles: members.map((asset, index) => ({ asset, address: destinations[index] })), unavailable: [] });
+    mockIndexed.mockResolvedValueOnce([{ amount: 500000000n }]);
+    await showWithTheme(<MultiVault />);
+    expect(screen.getByText('P2AH · ' + labels.standard)).toBeTruthy();
+    expect(screen.getByText(labels.sameAddress)).toBeTruthy();
+    expect(screen.queryByText(labels.adminAddress)).toBeNull();
+    await act(async () => press(labels.verify));
+    expect(screen.getByText('•••• XNA')).toBeTruthy();
+    expect(screen.queryByText('5 XNA')).toBeNull();
+    press(labels.agree);
+    expect(screen.getByText(labels.receive)).toBeTruthy();
+    expect(screen.queryByText(labels.fundReserve)).toBeNull();
+  });
+
+  it('omits administration for independent owners', async () => {
+    const wallet = account('Independent');
+    wallet.multiVaults = [shared];
+    mockStorage.wallets = [wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: external.id };
+    await showWithTheme(<MultiVault />);
+    expect(screen.getByText('P2AH · ' + labels.external)).toBeTruthy();
+    expect(screen.getByText(external.pay.roles.join(' · '))).toBeTruthy();
+    expect(screen.queryByText(labels.admin)).toBeNull();
+    expect(screen.queryByText(labels.adminAddress)).toBeNull();
+  });
+
+  it.each(['overview', 'proposals', 'settings'])('opens a real address QR on the first tap from %s without a network lookup', async tab => {
+    const wallet = account('Alice');
+    wallet.multiVaults = [treasury];
+    mockStorage.wallets = [wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+    await showWithTheme(<MultiVault />);
+    fireEvent.press(screen.getByTestId('VaultTab-' + tab));
+    jest
+      .mocked(wallet.getBackend)
+      .mockClear()
+      .mockImplementation(() => {
+        throw new Error('offline');
+      });
+    fireEvent.press(screen.getByTestId('VaultPaymentQR'));
+    expect(screen.getByText(labels.addressOnly)).toBeTruthy();
+    expect(screen.UNSAFE_getByType(QRCode).props.value).toBe(group.pay.address);
+    expect(screen.getByTestId('qr-logo-image', { includeHiddenElements: true })).toBeTruthy();
+    expect(screen.getByTestId('qr-modules', { includeHiddenElements: true }).props.d).toBeTruthy();
+    expect(wallet.getBackend).not.toHaveBeenCalled();
+    expect(mockLookup).not.toHaveBeenCalled();
+    expect(mockIndexed).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByTestId('VaultCopyAddress'));
+    expect(Clipboard.setString).toHaveBeenCalledWith(group.pay.address);
+    fireEvent.press(screen.getByTestId('VaultAddressClose'));
+    expect(screen.queryByTestId('VaultAddressModal')).toBeNull();
+    expect(screen.getByTestId('VaultTab-' + tab).props.accessibilityState.selected).toBe(true);
+    fireEvent.press(screen.getByTestId('VaultPaymentQR'));
+    fireEvent(screen.getByTestId('VaultAddressModal'), 'requestClose');
+    expect(screen.queryByTestId('VaultAddressModal')).toBeNull();
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+  });
+
+  it('checks roles before displaying a payment QR and separates reserve and descriptor QR payloads', async () => {
+    const wallet = account('Alice');
+    wallet.multiVaults = [treasury];
+    mockStorage.wallets = [wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+    await showWithTheme(<MultiVault />);
+    await act(async () => press(labels.verify));
+    expect(mockLookup).toHaveBeenCalledWith(group);
+    expect(screen.queryByText(labels.receive)).toBeNull();
+    press(labels.agree);
+    press(labels.receive);
+    expect(screen.UNSAFE_getByType(QRCode).props.value).toBe('xna:' + group.pay.address);
+    expect(screen.getByTestId('qr-logo-image', { includeHiddenElements: true })).toBeTruthy();
+    await act(async () => fireEvent.press(screen.getByTestId('SettingsBackButton')));
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+    press(labels.fundReserve);
+    expect(screen.UNSAFE_getByType(QRCode).props.value).toBe('xna:' + group.admin!.address);
+    expect(screen.getByTestId('qr-logo-image', { includeHiddenElements: true })).toBeTruthy();
+    await act(async () => press(labels.returnVault));
+    fireEvent.press(screen.getByTestId('VaultTab-settings'));
+    press(labels.shareVault);
+    expect(screen.UNSAFE_getByType(QRCode).props.value).toBe(group.code);
+    expect(screen.queryByTestId('qr-logo-image', { includeHiddenElements: true })).toBeNull();
+    await act(async () => press(labels.returnVault));
+    expect(screen.getByText(labels.watch)).toBeTruthy();
+  });
+
+  it.each(['missing', 'moved'])('withholds the QR when the check reports %s roles or root', async problem => {
+    const wallet = account('Alice');
+    wallet.multiVaults = [treasury];
+    mockStorage.wallets = [wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+    if (problem === 'moved') mockDiscover.mockResolvedValueOnce(external);
+    else mockLookup.mockResolvedValueOnce({ roles: [], unavailable: [roles[0]] });
+    await showWithTheme(<MultiVault />);
+    await act(async () => press(labels.verify));
+    fireEvent.press(screen.getByTestId('VaultPaymentQR'));
+    const modal = within(screen.getByTestId('VaultAddressModal'));
+    expect(modal.getByText(problem === 'moved' ? labels.moved : labels.unavailable)).toBeTruthy();
+    expect(screen.queryByTestId('XnaAddressQRCode', { includeHiddenElements: true })).toBeNull();
+    fireEvent.press(screen.getByTestId('VaultAddressClose'));
+    press(labels.agree);
+    expect(screen.queryByText(labels.receive)).toBeNull();
+    await act(async () => press(labels.refresh));
+    expect(screen.queryByText(labels.receive)).toBeNull();
+    fireEvent.press(screen.getByTestId('VaultPaymentQR'));
+    expect(screen.getByText(labels.addressOnly)).toBeTruthy();
   });
 
   it('removes just this copy and returns to the side menu once the change is saved', async () => {
@@ -389,6 +540,7 @@ describe('MultiVault side menu', () => {
     const dialog = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     try {
       await showWithTheme(<MultiVault />);
+      fireEvent.press(screen.getByTestId('VaultTab-settings'));
       press(labels.remove);
       const confirm = dialog.mock.calls[0][2]?.find(button => button.style === 'destructive');
       await act(async () => {
@@ -436,6 +588,7 @@ describe('MultiVault side menu', () => {
     mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
     await showWithTheme(<MultiVault />);
     expect(screen.getByText(labels.stages)).toBeTruthy();
+    expect(screen.queryByTestId('VaultPaymentQR')).toBeNull();
     expect(screen.queryByText(labels.create)).toBeNull();
     expect(screen.queryByText(labels.account)).toBeNull();
     expect(wallet.getBackend).not.toHaveBeenCalled();

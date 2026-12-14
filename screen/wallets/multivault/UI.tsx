@@ -13,7 +13,6 @@ import QRCode from '../../../components/QRCode';
 import Icon from '../../../components/Icon';
 import { satsToXna } from '../../../blue_modules/neurai/amounts';
 import { MAX_PROPOSAL_CHARS } from '../../../blue_modules/neurai/multivault/proposals';
-import type { Vault } from '../../../blue_modules/neurai/multivault/policy';
 import loc from '../../../loc';
 
 export const VaultScroll = React.createContext<React.RefObject<import('react-native').ScrollView | null> | null>(null);
@@ -227,9 +226,9 @@ export function TransferCode({ value, run, plain = false }: { value: string; run
         <QRCode
           size={Math.min(width - 102, 310)}
           value={frames[frame % frames.length]}
-          ecl="M"
+          ecl={plain ? 'H' : 'M'}
           isMenuAvailable={false}
-          isLogoRendered={false}
+          isLogoRendered={plain}
         />
       </View>
       {frames.length > 1 && (
@@ -271,32 +270,6 @@ export function ImportCode({ title, run, accept }: { title: string; run: Run; ac
     </Block>
   );
 }
-export function Summary({ v }: { v: Vault }) {
-  return (
-    <Block>
-      <Title>{v.root ?? loc.multivault.external}</Title>
-      <Info emphasis>
-        {loc.multivault.payments} · {ratio(v.pay.required, v.pay.roles.length)}
-      </Info>
-      <Info>{v.pay.roles.join(' · ')}</Info>
-      <Info>{v.pay.address}</Info>
-      {v.admin && (
-        <>
-          <Info emphasis>
-            {loc.multivault.admin} · {ratio(v.admin.required, v.admin.roles.length)}
-          </Info>
-          <Info>{v.admin.roles.join(' · ')}</Info>
-          <Info>{v.admin.address === v.pay.address ? loc.multivault.sameAddress : v.admin.address}</Info>
-          {v.admin.required === 1 && <Info warn>{loc.multivault.single}</Info>}
-          {v.admin.required === v.admin.roles.length && <Info warn>{loc.multivault.unanimous}</Info>}
-        </>
-      )}
-      <Info emphasis>
-        {loc.multivault.fingerprint} · {v.id.slice(0, 24).toUpperCase()}
-      </Info>
-    </Block>
-  );
-}
 export function Busy() {
   const p = useSettingsPalette();
   return (
@@ -331,6 +304,7 @@ const styles = StyleSheet.create({
   large: { height: 120, textAlignVertical: 'top' },
   row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   icon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  qr: { backgroundColor: 'white', padding: 12, alignSelf: 'center', borderRadius: 12 },
+  // Complete the four-module quiet zone at the maximum payment QR size.
+  qr: { backgroundColor: 'white', padding: 19, alignSelf: 'center', borderRadius: 12 },
   busy: { alignItems: 'center', justifyContent: 'center', gap: 12, opacity: 0.96 },
 });

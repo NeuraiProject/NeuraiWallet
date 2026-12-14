@@ -23,8 +23,10 @@ interface Props {
   save: (r: VaultRecord) => Promise<void>;
   open: (p: Proposal) => Promise<void>;
   review?: Review;
+  visible?: boolean;
+  onPending?: (count: number) => void;
 }
-function ChatGroup({ v, wallet, record, save, run, open, review, close }: Props & { close: () => void }) {
+function ChatGroup({ v, wallet, record, save, run, open, review, close, visible, onPending }: Props & { close: () => void }) {
   const [agree, confirm] = useState(false);
   const [status, setStatus] = useState('');
   const [sending, setSending] = useState(false);
@@ -63,6 +65,11 @@ function ChatGroup({ v, wallet, record, save, run, open, review, close }: Props 
     const known = record.proposals.find(other => other.txid === p.txid);
     return !known || p.signatures.some((s, i) => s && !known.signatures[i]);
   });
+  // Keep the linked inbox current when the user is on another vault tab.
+  useEffect(() => {
+    onPending?.(available.length);
+  }, [available.length, onPending]);
+  if (visible === false) return null;
   const link = async (chatToken?: string) => {
     await save({ ...record, chatToken });
     close();
@@ -157,6 +164,7 @@ function ChatGroup({ v, wallet, record, save, run, open, review, close }: Props 
 
 export function VaultChat(props: Props) {
   const [configure, setConfigure] = useState(false);
+  if (!props.record.chatToken && props.visible === false) return null;
   if (!props.record.chatToken && !configure)
     return (
       <Block>

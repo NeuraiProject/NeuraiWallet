@@ -15,6 +15,7 @@ import {
 import { computeTxid, encodeDestinationScript, parseTransaction } from '@neuraiproject/neurai-create-transaction';
 import * as bitcoin from 'bitcoinjs-lib';
 import { CHAIN_PARAMS, chainFor, createDefaultBackend, isKindAvailable, isTestnetChain, kindOfChain } from '../../blue_modules/neurai';
+import { createVault } from '../../blue_modules/neurai/multivault/policy';
 import { signerNetworkFor } from '../../blue_modules/neurai/keyNetwork';
 import { estimateNeuraiFeeSats, estimateNeuraiTxSizeKb } from '../../blue_modules/neurai/feeEstimate';
 import { AbstractNeuraiWallet, spendableCoins } from '../../class/wallets/abstract-neurai-wallet';
@@ -602,6 +603,24 @@ describe('Neurai wallets', () => {
       assert.strictEqual(witness[3], '51');
     }, 30_000);
   });
+
+  it.each([NeuraiHDWallet, NeuraiECDSAWallet, NeuraiPQWallet])(
+    'funds a testnet P2AH vault from %p without a role',
+    async Wallet => {
+      const wallet = await funded(Wallet.forNetwork('testnet', KNOWN_MNEMONIC));
+      const { pay } = createVault({ roles: ['ALICE!', 'BOB!', 'CARL!'], payments: 2 });
+      expect(wallet.isAddressValid(pay.address)).toBe(true);
+      const sent = await wallet.buildSendTransaction([{ address: pay.address, amount: '1' }]);
+      assertSigned(sent.signedHex);
+      const outputs = parseTransaction(sent.signedHex).outputs;
+      expect(outputs).toHaveLength(2);
+      expect(outputs).toContainEqual({ scriptPubKeyHex: scriptOf(pay.address), valueSats: 100000000n });
+      const change = outputs.find(o => o.scriptPubKeyHex !== scriptOf(pay.address))!;
+      expect(change.valueSats).toBe(400000000n - sent.feeSats);
+      expect(await paysWallet(wallet, change.scriptPubKeyHex)).toBe(true);
+    },
+    30000,
+  );
 
   describe('coin control', () => {
     const elsewhere = (

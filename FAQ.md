@@ -62,6 +62,28 @@ drawer checks this address with Wallet Services when balances are visible. A
 dash means the balance could not be loaded. A separate administration reserve
 appears in the vault details. Shared funds stay outside the personal wallet total.
 
+The vault header shows the type, payment threshold and payment contract. In
+**Overview**, compare the roles, administration rules and fingerprint with the
+group. The header **QR** displays the public contract address locally, even
+offline. To create a payment request, check the roles and balances, confirm
+the participants and choose **Receive in the vault**. The administration
+address, if separate, has its own QR for funding the reserve. **Proposals**
+contains saved proposals, public votes and the DePIN group. Open **Settings**
+to back up the descriptor or change vote alerts.
+
+### Who can fund a vault and where does the change go?
+
+Anyone can send testnet XNA to the payment contract without holding a role.
+The sending wallet must support Neurai testnet contract addresses (`tnc1p…`).
+NeuraiWallet supports deposits from HD, ECDSA and PQ wallets. Any change from
+the deposit goes back to the sender.
+
+When the vault spends XNA, change goes back to the contract that funded the
+transaction. For example, a payment of 1 XNA from an 8 XNA input returns
+7 XNA minus the fee to the payment contract. Change from a separate
+administration reserve goes back to that reserve. MultiVault adds any
+remainder below 0.001 XNA to the fee.
+
 ### How do the other signers find a proposal?
 
 Everyone needs the same vault descriptor. When creating a proposal, select the

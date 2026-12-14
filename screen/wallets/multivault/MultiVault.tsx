@@ -13,7 +13,8 @@ import { parseVault, check, type Vault } from '../../../blue_modules/neurai/mult
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
 import { parseRecord, savedVaults, discoverGroups, type VaultRecord } from '../../../blue_modules/neurai/multivault/records';
 import { SettingsScreenHeader, useSettingsPalette } from '../../../components/settings/SettingsUI';
-import { Block, Btn, Info, Title, Summary, Field, ImportCode, Busy, short, VaultScroll, errorText, type Run } from './UI';
+import { Block, Btn, Info, Title, Field, ImportCode, Busy, short, VaultScroll, errorText, type Run } from './UI';
+import { Summary } from './VaultOverview';
 import { Setup } from './Setup';
 import { WalletCard } from './WalletCard';
 import { VaultView } from './VaultView';
@@ -34,11 +35,14 @@ function WalletVaults({ wallet, signers, vaultID }: { wallet: TWallet; signers: 
   );
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
+  const [backToVault, setBackToVault] = useState<() => void>();
   const focused = useIsFocused();
   const { scrollRef, bottomInset, onLayout, onScroll } = useScrollAboveKeyboard(focused && Platform.OS === 'android');
   const records = wallet.multiVaults ?? [];
   const selected = code ? records.find(r => r?.code === code) : undefined;
-  usePreventRemove(busy, () => undefined);
+  usePreventRemove(busy || !!backToVault, () => {
+    if (!busy) backToVault?.();
+  });
   // A direct entry has no parent list inside this stack. After forgetting a
   // vault, wait for the save to finish before dismissing the modal.
   useEffect(() => {
@@ -168,7 +172,7 @@ function WalletVaults({ wallet, signers, vaultID }: { wallet: TWallet; signers: 
       );
     if (screen === 'open') {
       if (!selected) return <Info warn>{loc.multivault.vaultMissing}</Info>;
-      return <VaultView key={code} {...{ record: selected, wallet, run, save, remove, signers }} />;
+      return <VaultView key={code} {...{ record: selected, wallet, run, save, remove, signers, setBackToVault }} />;
     }
     return (
       <>
@@ -187,7 +191,8 @@ function WalletVaults({ wallet, signers, vaultID }: { wallet: TWallet; signers: 
         title="MultiVault · Testnet"
         onBack={() => {
           if (!busy) {
-            if (direct || screen === 'add') nav.goBack();
+            if (backToVault) backToVault();
+            else if (direct || screen === 'add') nav.goBack();
             else home();
           }
         }}
@@ -203,13 +208,13 @@ function WalletVaults({ wallet, signers, vaultID }: { wallet: TWallet; signers: 
         automaticallyAdjustKeyboardInsets
         contentContainerStyle={[styles.content, { paddingBottom: 30 + insets.bottom }]}
       >
-        {(candidate || screen === 'open' || screen === 'import') && (
+        {(candidate || backToVault || screen === 'import') && (
           <Info emphasis>
             {wallet.getLabel()} · {short(wallet.getID())}
           </Info>
         )}
         <VaultScroll.Provider value={scrollRef}>{content()}</VaultScroll.Provider>
-        {!direct && screen !== 'add' && <Btn title={loc.multivault.home} onPress={home} />}
+        {!direct && !backToVault && screen !== 'add' && <Btn title={loc.multivault.home} onPress={home} />}
       </ScrollView>
       {busy && <Busy />}
     </View>

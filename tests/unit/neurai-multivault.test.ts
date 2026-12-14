@@ -19,6 +19,7 @@ import {
   createOwnerAssetIssueOutput,
   createUnsignedTransaction,
   createXnaOutput,
+  decodePsbt,
   estimateTransactionSize,
   parseTransaction,
   type SerializedTxOutput,
@@ -209,7 +210,10 @@ it('discovers and checks root custody, counts balances separately and enforces t
   const request = { kind: 'issue', name: root + '/R06', to: recv(8) } as const;
   await expect(propose(chain, v, request, roles.slice(0, 2))).rejects.toThrow();
   const p = await propose(chain, v, request, [roles[2], roles[0]]);
-  expect((await inspect(chain, v, p)).burn).toBe(10n * COIN);
+  const review = await inspect(chain, v, p);
+  expect(review.burn).toBe(10n * COIN);
+  expect(review.change).toBe(30n * COIN - review.fee);
+  expect(decodePsbt(review.psbt).unsignedTx.outputs).toContainEqual(createXnaOutput(admin, review.change));
   rows[rows.length - 1].address = recv(2);
   await expect(chain.discover(root)).rejects.toThrow();
 });
@@ -272,6 +276,9 @@ it('merges independent HD and ECDSA signatures, rejects tampering and spent inpu
   const { hex } = await finalizeProposal(chain, ext, merged);
   const tx = parseTransaction(hex);
   expect(tx.outputs).toContainEqual(createXnaOutput(request.to, COIN));
+  const review = await inspect(chain, ext, merged);
+  expect(review.change).toBe(7n * COIN - review.fee);
+  expect(tx.outputs).toContainEqual(createXnaOutput(ext.pay.address, review.change));
   expect(tx.outputs).toContainEqual(transfer(alice, 'ALICE!'));
   expect(tx.outputs).toContainEqual(transfer(bob, 'BOB!'));
   expect(tx.inputs[0].witness?.at(-1)).toBe(ext.pay.script);
@@ -280,6 +287,26 @@ it('merges independent HD and ECDSA signatures, rejects tampering and spent inpu
   expect(backend.broadcast).not.toHaveBeenCalled();
   rows.shift();
   await expect(inspect(chain, ext, merged)).rejects.toThrow();
+});
+
+it('returns change from 0.001 XNA to the payment contract and includes smaller remainders in the fee', async () => {
+  const { backend, cash, role } = fixture();
+  const chain = await connectVault(backend);
+  cash(ext.pay.address, 8n);
+  role(recv(1), 'ALICE!');
+  role(recv(2), 'BOB!');
+  const payment = async (value: bigint) => {
+    const action = { kind: 'payment', amount: String(value), to: recv(8) } as const;
+    return inspect(chain, ext, await propose(chain, ext, action, ['ALICE!', 'BOB!']));
+  };
+  const { fee } = await payment(COIN);
+  const spendable = 8n * COIN - fee;
+  const exact = await payment(spendable - 100000n);
+  expect(exact.change).toBe(100000n);
+  expect(decodePsbt(exact.psbt).unsignedTx.outputs).toContainEqual(createXnaOutput(ext.pay.address, 100000n));
+  const below = await payment(spendable - 99999n);
+  expect(below.change).toBe(0n);
+  expect(below.fee).toBe(fee + 99999n);
 });
 
 it('requires a new review after a role is transferred, and rejects superseded policies with the same admin address', async () => {
@@ -536,6 +563,8 @@ describe('Public MultiVault votes', () => {
     expect(tx.outputs).toContainEqual(transfer(alice, 'ALICE!'));
     expect(tx.outputs).toContainEqual(transfer(bob, 'BOB!'));
     expect(tx.outputs).toContainEqual(createXnaOutput(action.to, COIN));
+    expect(ready.tx.change).toBe(7n * COIN - ready.tx.fee);
+    expect(tx.outputs).toContainEqual(createXnaOutput(ext.pay.address, ready.tx.change));
     expect(ready.tx.fee).toBeGreaterThanOrEqual(BigInt(estimateTransactionSize(hex).vsize) * 1200n);
     expect(backend.broadcast).not.toHaveBeenCalled();
   });

@@ -1,5 +1,15 @@
 {
   "multivault": {
+    "contract": "Contrato de pagos",
+    "contractQR": "Mostrar QR de la dirección de pagos",
+    "addressOnly": "Solo dirección. Antes de depositar, comprueba los roles y compara la huella de la bóveda con el grupo.",
+    "copyFingerprint": "Copiar huella de la bóveda",
+    "overview": "Resumen",
+    "proposalTab": "Propuestas",
+    "settingsTab": "Ajustes",
+    "allPayRoles": "Todos los roles de pago",
+    "adminAddress": "Dirección de administración",
+    "balance": "Saldo confirmado",
     "add": "Añadir MultiVault",
     "openVault": "Abrir {name} en {wallet}",
     "vaultMissing": "Esta bóveda no está disponible. Comprueba la cartera y el descriptor guardado.",

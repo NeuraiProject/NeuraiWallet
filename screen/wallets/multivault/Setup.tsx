@@ -3,7 +3,8 @@ import { address, check, createVault, emissionCost, groupRoles, owner, type Vaul
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
 import type { VaultRecord } from '../../../blue_modules/neurai/multivault/records';
 import type { TWallet } from '../../../class/wallets/types';
-import { Block, Btn, Count, Field, Info, Option, Summary, Title, money, ratio, useStartAtTop, type Run } from './UI';
+import { Block, Btn, Count, Field, Info, Option, Title, money, ratio, useStartAtTop, type Run } from './UI';
+import { Summary } from './VaultOverview';
 import { WalletCard } from './WalletCard';
 import loc from '../../../loc';
 

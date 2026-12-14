@@ -5,7 +5,8 @@ import { check, type Vault } from '../../../blue_modules/neurai/multivault/polic
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
 import type { VaultRecord } from '../../../blue_modules/neurai/multivault/records';
 import { remaining, prepareIssue, signIssue } from '../../../blue_modules/neurai/multivault/transactions';
-import { Block, Btn, Info, Title, Summary, money, ratio, type Run } from './UI';
+import { Block, Btn, Info, Title, money, ratio, type Run } from './UI';
+import { VaultHeader, VaultRules } from './VaultOverview';
 import loc from '../../../loc';
 
 export function Formation({
@@ -67,6 +68,7 @@ export function Formation({
   };
   return (
     <>
+      <VaultHeader v={v} wallet={wallet} name={record.label} pending />
       <Block>
         <Title>
           {loc.multivault.issues} · {ratio(f.txids.length, f.txids.length + names.length)}
@@ -122,7 +124,7 @@ export function Formation({
           <Btn title={loc._.cancel} onPress={() => setPreview(undefined)} />
         </Block>
       )}
-      <Summary v={v} />
+      <VaultRules v={v} />
       <Block>
         <Title>{loc.multivault.participants}</Title>
         {f.destinations.map((to, i) => (
