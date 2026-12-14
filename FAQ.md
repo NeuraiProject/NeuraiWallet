@@ -46,14 +46,12 @@ several testnet wallets on one phone.
    roles and addresses with one another before sending a small deposit to the
    payment address. A separate administration address needs its own XNA for fees
    and burns.
-5. After confirmation, propose a payment, select the two roles that will sign,
-   review it and save it. Sign with the current wallet, choose another local signer
-   explicitly, or share the proposal by QR, text or file. Each signer opens the same
-   vault, imports the proposal, checks the destination, amount, fee and owner
-   returns, then shares the signed proposal. Import the signatures and approve
-   the final broadcast. Wait for confirmation before reusing those roles.
-   PQ signatures increase the fee and the number of QR frames. For large
-   proposals, share the exported text file.
+5. After confirmation, open **Overview → Check roles and balances**. Verify the
+   participants and thresholds, then choose **Propose XNA payment**. Enter the
+   destination and amount. Any two of the three payment roles can approve.
+   Pick a coordination method and review the proposal. Each signature or vote
+   needs an explicit confirmation. Wait for the payment to confirm before
+   reusing the roles.
 
 In the side menu, select **Testnet** and tap the vault card below its wallet to
 resume issuance or open the vault's controls. The card shows the root or external
@@ -86,11 +84,27 @@ remainder below 0.001 XNA to the fee.
 
 ### How do the other signers find a proposal?
 
-Everyone needs the same vault descriptor. When creating a proposal, select the
-exact roles that will approve it. Choose how to collect those approvals.
+Everyone needs the same vault descriptor. Update all participants' apps before
+sharing a new request or public vote. Existing vaults keep their addresses.
+Older proposals retain their original signers and can still be completed.
 
 **Sign together** keeps the transaction off chain until the final broadcast.
-You can still use a QR code or text file. To use DePIN, each participant must
+
+1. Save the availability request and share it by DePIN, QR or file. Any eligible
+   holder can choose **Confirm availability** and share the updated request.
+   This signs a message for the current role and request. It cannot authorize
+   spending. You can also switch to another local wallet to collect its reply.
+2. Open each reply in **Proposals** and save it to combine verified responses.
+   Once enough holders respond, choose **Prepare transaction for signing**.
+   If extra replies arrive, the app takes the required number in vault role
+   order. Policies requiring every role go straight to transaction review.
+3. Review the exact amount, fee, change and owner returns. Save the transaction,
+   sign and share it with the other volunteers. Each signer checks the same
+   transaction. Import their signatures and confirm the final broadcast.
+   Changing the signers at this point requires a new transaction and fresh
+   signatures. For large PQ signatures, use the exported file.
+
+To use DePIN, each participant must
 register their chat identity and hold the same group token at their DePIN chat
 address. Use the same testnet DePIN pool and choose **Link a DePIN group** in
 the vault on each device. A vault owner token alone does not grant chat access.
@@ -105,7 +119,7 @@ including members without voting rights. Anyone who receives enough signatures
 can broadcast it. Hiding a message or unlinking a group does not revoke a signature.
 
 **Public blockchain vote** uses P2AH v1 vote locks. Set the expiry in blocks
-and use a wallet holding a selected role. Publish a proposal by returning your
+and use a wallet holding an eligible role. Publish a proposal by returning your
 owner to yourself with a NIP-048 message, or vote directly. Both methods publish
 the complete proposal on testnet and replace your owner outpoint. Existing
 signatures that spend that outpoint become invalid. Each participant needs their
@@ -120,8 +134,11 @@ votes you can recover. These checks disclose the queried roles to Wallet Service
 
 Check the destination, amount, fee, proposal ID, expiry and return addresses.
 Voting locks your owner until execution or expiry. **You cannot retract a public
-vote.** When every selected role has voted, execute the transaction before the
-deadline. The vault pays the execution fee and each owner goes back to its holder.
+vote.** Once enough eligible roles have voted, execute the transaction before
+the deadline. The payment and change are fixed from the start. The execution
+fee covers returns for all eligible roles so that simultaneous votes above the
+threshold can be included. The vault pays this fee and each owner used in the
+transaction goes back to its holder.
 If the inputs change or execution fails, keep the original descriptor. After
 expiry, open that vault and choose **Return owner** for each unused vote.
 Recovery requires a separate transaction and personal XNA. The owner does not

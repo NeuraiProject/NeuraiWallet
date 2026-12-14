@@ -15,10 +15,11 @@ import {
   inspect,
   recheck,
   parseProposal,
+  replacesRequest,
 } from '../../../blue_modules/neurai/multivault/proposals';
-import { Block, Btn, Info, Title, ratio, short, ImportCode, TransferCode, useStartAtTop, type Run } from './UI';
+import { Block, Btn, Info, Title, short, ImportCode, TransferCode, useStartAtTop, type Run } from './UI';
 import { Setup } from './Setup';
-import { actionName, Editor, makeProposal, ReviewPanel } from './Proposals';
+import { actionName, Editor, makeProposal, ReviewPanel, progressLabel } from './Proposals';
 import { createBallot, type BallotReview } from '../../../blue_modules/neurai/multivault/ballots';
 import { PublicInbox, PublicReview, type PublicPage } from './Ballots';
 import { VaultChat } from './VaultChat';
@@ -72,7 +73,7 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
   };
   const keep = async (p: Proposal) => {
     const r = await recheck(await connectVault(wallet.getBackend()), v, p, review?.nextHolders ?? []);
-    await save({ ...record, proposals: [r.p, ...record.proposals.filter(x => x.txid !== p.txid)] });
+    await save({ ...record, proposals: [r.p, ...record.proposals.filter(x => x.txid !== p.txid && !replacesRequest(r.p, x))] });
     setReview(r);
   };
   const reset = useCallback(() => {
@@ -128,9 +129,12 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
   if (review)
     return (
       <>
-        <ReviewPanel {...{ v, review, record, wallet, signers, run, keep, done }} />
+        <ReviewPanel key={review.p.txid} {...{ v, review, record, wallet, signers, run, keep, open, done }} />
         {record.proposals.some(p => encodeProposal(p) === encodeProposal(review.p)) && (
-          <VaultChat key={JSON.stringify(review.p.signatures.map(Boolean))} {...{ v, wallet, record, save, run, open, review }} />
+          <VaultChat
+            key={JSON.stringify((review.p.availability ?? review.p.signatures).map(Boolean))}
+            {...{ v, wallet, record, save, run, open, review }}
+          />
         )}
         {back}
       </>
@@ -147,14 +151,14 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
       <>
         <Editor
           {...{ v, state, run, kind, next }}
-          accept={async (a, roles, blocks) => {
+          accept={async (a, blocks) => {
             if (blocks !== undefined) {
               const chain = await connectVault(wallet.getBackend());
-              const created = await createBallot(chain, v, a, roles, blocks);
+              const created = await createBallot(chain, v, a, blocks);
               show({ review: created, draft: true });
               return;
             }
-            const result = await makeProposal(wallet, v, a, roles);
+            const result = await makeProposal(wallet, v, a);
             await open(result);
           }}
         />
@@ -263,13 +267,7 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
             {record.proposals.map(p => (
               <React.Fragment key={p.txid}>
                 <Btn
-                  title={
-                    actionName(p.action.kind) +
-                    ' · ' +
-                    ratio(p.signatures.filter(Boolean).length, p.signatures.length) +
-                    ' · ' +
-                    short(p.txid)
-                  }
+                  title={actionName(p.action.kind) + ' · ' + progressLabel(v, p) + ' · ' + short(p.txid)}
                   onPress={() => run(() => open(p))}
                 />
                 <Btn title={loc.multivault.removeProposal} onPress={() => erase(p)} />

@@ -18,7 +18,7 @@ import VaultCards from '../../components/home/VaultCards';
 import WalletsAdd from '../../screen/wallets/Add';
 import MultiVault from '../../screen/wallets/multivault/MultiVault';
 import { useVaultActivity } from '../../hooks/useVaultActivity';
-import { Editor } from '../../screen/wallets/multivault/Proposals';
+import { Editor, ReviewPanel } from '../../screen/wallets/multivault/Proposals';
 import { VaultChat } from '../../screen/wallets/multivault/VaultChat';
 import * as ballots from '../../blue_modules/neurai/multivault/ballots';
 import { chatParts } from '../../blue_modules/neurai/multivault/chat';
@@ -686,6 +686,80 @@ describe('MultiVault coordination', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     unmount();
   });
+  it('lets a 2 of 3 payment reach review without picking either signer in both modes', async () => {
+    const accept = jest.fn();
+    const group = createVault({ roles: [...owners, 'CARL!'], payments: 2 });
+    const snapshot = { roles: [], unavailable: ['BOB!'], assets: {}, funds: 200000000n, rootMatches: true };
+    await showWithTheme(<Editor run={fn => fn()} v={group} kind="payment" state={snapshot} accept={accept} />);
+    expect(screen.getByText(labels.requiredApprovals + ' · 2 / 3')).toBeTruthy();
+    expect(screen.getByText(labels.anyJoint)).toBeTruthy();
+    change(labels.to, dest);
+    change(labels.amount + ' · XNA', '1');
+    press(labels.review);
+    expect(accept).toHaveBeenLastCalledWith(action, undefined);
+    press(labels.onChain);
+    expect(screen.getByText(labels.anyVote)).toBeTruthy();
+    press(labels.review);
+    expect(accept).toHaveBeenLastCalledWith(action, 144);
+  });
+  it.each([1, 2])('keeps %i availability responses separate from the final signature and broadcast controls', async count => {
+    const wallet = account('Responder');
+    const group = createVault({ roles: [...owners, 'CARL!'], payments: 2 });
+    const participants = group.pay.roles.map((asset, i) => ({
+      asset,
+      txid: String(i).repeat(64),
+      vout: 0,
+      amount: 100000000n,
+      previousTx: '',
+      address: 'holder-' + i,
+    }));
+    jest.spyOn(wallet, 'weOwnAddress').mockImplementation(address => address === 'holder-2');
+    const availability = participants.map(({ txid, vout }, i) => (i < count ? { point: { txid, vout }, signature: 'reply' } : null));
+    const p = { ...proposal, vault: group.id, signatures: [], availability };
+    const review = {
+      p,
+      participants,
+      rule: group.pay,
+      shared: [],
+      psbt: '',
+      assetInput: 0n,
+      fee: 10000n,
+      change: 0n,
+      burn: 0n,
+      offset: 1,
+      nextHolders: [],
+    };
+    const record = { label: 'Group', code: group.code, proposals: [p] };
+    const run = jest.fn();
+    await showWithTheme(
+      <ReviewPanel
+        v={group}
+        review={review}
+        record={record}
+        wallet={wallet}
+        signers={[wallet]}
+        run={run}
+        open={jest.fn()}
+        keep={jest.fn()}
+        done={jest.fn()}
+      />,
+    );
+    expect(screen.getByText(labels.available + ' · ' + count + ' / 2')).toBeTruthy();
+    expect(screen.queryByText(labels.send)).toBeNull();
+    expect(screen.queryByText(labels.sign)).toBeNull();
+    if (count === 1) {
+      expect(screen.queryByText(labels.prepareJoint)).toBeNull();
+      press(labels.offer);
+      expect(run).not.toHaveBeenCalled();
+      press(labels.confirmAvailable);
+      press(labels.offer);
+    } else {
+      expect(screen.queryByText(labels.offer)).toBeNull();
+      press(labels.prepareJoint);
+    }
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps joint signing as the default and explicitly selects a public expiry', async () => {
     const accept = jest.fn();
     const snapshot = { roles: [], unavailable: [], assets: {}, funds: 200000000n, rootMatches: true };
@@ -693,7 +767,7 @@ describe('MultiVault coordination', () => {
     change(labels.to, dest);
     change(labels.amount + ' · XNA', '1');
     press(labels.review);
-    expect(accept).toHaveBeenLastCalledWith(action, owners, undefined);
+    expect(accept).toHaveBeenLastCalledWith(action, undefined);
     press(labels.onChain);
     expect(screen.getByText(labels.publicWarning)).toBeTruthy();
     change(labels.voteBlocks, '1500');
@@ -701,7 +775,7 @@ describe('MultiVault coordination', () => {
     expect(accept).toHaveBeenCalledTimes(1);
     change(labels.voteBlocks, '72');
     press(labels.review);
-    expect(accept).toHaveBeenLastCalledWith(action, owners, 72);
+    expect(accept).toHaveBeenLastCalledWith(action, 72);
   });
   it('only links a group served by the verified pool at the wallet chat address', async () => {
     const save = jest.fn();

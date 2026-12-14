@@ -46,6 +46,10 @@ import {
   MAX_PROPOSAL_CHARS,
   encodeProposal,
   parseProposal,
+  requestSigners,
+  offerToSign,
+  prepareJoint,
+  replacesRequest,
   recheck,
   propose,
   inspect,
@@ -137,7 +141,13 @@ function fixture() {
     const row = rows.find(r => r.assetName === name)!;
     const txid = computeTxid(hex);
     if (row.address === dest)
-      ledger.notices.push({ channel: name, txid, vout: outputIndex, op_return_matches: true, op_return: '4d564231' });
+      ledger.notices.push({
+        channel: name,
+        txid,
+        vout: outputIndex,
+        op_return_matches: true,
+        op_return: tx.outputs.find(o => o.scriptPubKeyHex.startsWith('6a'))?.scriptPubKeyHex.includes('4d564232') ? '4d564232' : '4d564231',
+      });
     ledger.archive.set(row.txid, row.hex);
     Object.assign(row, { hex, address: dest, script, txid, outputIndex });
     ledger.height++;
@@ -214,6 +224,15 @@ it('discovers and checks root custody, counts balances separately and enforces t
   expect(review.burn).toBe(10n * COIN);
   expect(review.change).toBe(30n * COIN - review.fee);
   expect(decodePsbt(review.psbt).unsignedTx.outputs).toContainEqual(createXnaOutput(admin, review.change));
+  const publicIssue = await createBallot(chain, v, request, 30);
+  expect(publicIssue.plan.roles).toEqual(v.admin!.roles);
+  expect(publicIssue.args.b).toBe(3);
+  const adminRequest = await requestSigners(chain, v, request);
+  expect((await inspect(chain, v, adminRequest)).participants.map(coin => coin.asset)).toEqual(v.admin!.roles);
+  const next = createVault({ root, roles, payments: 4, admins: v.admin!.roles, required: 2 });
+  const migration = await createBallot(chain, v, { kind: 'migrate', next: next.code }, 30);
+  expect(migration.args.b).toBe(1);
+  expect(migration.txOutputs.at(-1)).toEqual(announcement(next));
   rows[rows.length - 1].address = recv(2);
   await expect(chain.discover(root)).rejects.toThrow();
 });
@@ -491,7 +510,7 @@ describe('MultiVault with strict PQ testnet addresses', () => {
 });
 
 describe('Public MultiVault votes', () => {
-  async function setup() {
+  async function setup(open = false) {
     const data = fixture();
     const { role, cash, backend } = data;
     const a = NeuraiPQWallet.forNetwork('testnet', seed);
@@ -505,10 +524,14 @@ describe('Public MultiVault votes', () => {
     cash(bob);
     role(alice, 'ALICE!');
     role(bob, 'BOB!');
-    role(recv(8), 'CARL!');
+    const c = NeuraiECDSAWallet.forNetwork('testnet', seed);
+    c.setBackend({ ...backend, chain: 'xna-ecdsa-test' });
+    const [carl] = await c.getAddressesAsync();
+    role(carl, 'CARL!');
+    cash(carl);
     const chain = await connectVault(backend);
     const action = { kind: 'payment', to: recv(6), amount: String(COIN) } as const;
-    const draft = await createBallot(chain, ext, action, ['ALICE!', 'BOB!'], 12);
+    const draft = open ? await createBallot(chain, ext, action, 12) : await createBallot(chain, ext, action, ['ALICE!', 'BOB!'], 12);
     const plan = draft.plan;
     async function cast(kind: 'approve' | 'announce' | 'recover', second = false) {
       const wallet = second ? b : a;
@@ -519,8 +542,166 @@ describe('Public MultiVault votes', () => {
       data.mineRole(hex, name);
       return hex;
     }
-    return { ...data, chain, alice, bob, a, b, action, draft, plan, cast };
+    return { ...data, chain, alice, bob, carl, a, b, c, action, draft, plan, cast };
   }
+
+  it.each([
+    [0, 1],
+    [0, 2],
+    [1, 2],
+  ])('executes an open payment with roles %i and %i, even without the third owner', async (first, second) => {
+    const { a, b, c, chain, plan, action, rows, mineRole, backend, draft } = await setup(true);
+    const wallets = [a, b, c];
+    expect(plan.roles).toEqual(ext.pay.roles);
+    expect(plan.open).toBe(true);
+    const pair = [first, second];
+    const missing = ext.pay.roles[3 - first - second];
+    rows.splice(
+      rows.findIndex(row => row.assetName === missing),
+      1,
+    );
+    const returns = [];
+    for (const i of pair) {
+      const role = ext.pay.roles[i];
+      const vote = await prepareVote(chain, ext, wallets[i], { kind: 'approve', role, plan });
+      returns.push(transfer(vote.holder, role));
+      mineRole((await signVote(chain, ext, wallets[i], vote)).hex, role);
+      expect((await scanBallots(chain, ext)).pending).toEqual([plan]);
+      if (i === first) await expect(executeBallot(chain, ext, draft)).rejects.toThrow('Not enough votes');
+    }
+    const ready = await inspectBallot(chain, ext, plan);
+    expect(ready.unavailable).toEqual([missing]);
+    expect(ready.plan.hash).toEqual(draft.plan.hash);
+    expect(ready.tx.change).toBe(draft.tx.change);
+    expect(ready.tx.fee).toBe(draft.tx.fee);
+    const { hex } = await executeBallot(chain, ext, ready);
+    expect(parseTransaction(hex).outputs).toEqual([
+      createXnaOutput(ext.pay.address, ready.tx.change),
+      createXnaOutput(action.to, COIN),
+      ...returns,
+    ]);
+    expect(ready.tx.fee).toBeGreaterThanOrEqual(BigInt(estimateTransactionSize(hex).vsize) * 1200n);
+    expect(backend.broadcast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [0, 1],
+    [0, 2],
+    [1, 2],
+  ])('collects independent availability from roles %i and %i before separate joint signatures', async (first, second) => {
+    const { chain, action, a, b, c, backend } = await setup(true);
+    const wallets = [a, b, c];
+    const request = await requestSigners(chain, ext, action);
+    const r = await inspect(chain, ext, parseProposal(ext, encodeProposal(request)));
+    expect(r.p.availability).toEqual([null, null, null]);
+    expect(r.p.points).toHaveLength(1);
+    expect(r.psbt).toBe('');
+    const reply = await offerToSign(chain, ext, r, wallets[first]);
+    await expect(prepareJoint(chain, ext, await inspect(chain, ext, reply))).rejects.toThrow('Not enough responses');
+    const other = await offerToSign(chain, ext, r, wallets[second]);
+    const messages = chatParts(ext, other, 1024)
+      .reverse()
+      .map(message => ({ message, sender: 'member' }));
+    const { p } = chatInbox(ext, messages)[0];
+    const joined = merge(reply, p);
+    expect(joined).toEqual(merge(p, reply));
+    await expect(signProposal(chain, ext, joined, wallets[first])).rejects.toThrow('before signing');
+    await expect(finalizeProposal(chain, ext, joined)).rejects.toThrow('Not enough signatures');
+    const prepared = await prepareJoint(chain, ext, await inspect(chain, ext, joined));
+    expect(prepared.signatures).toEqual([null, null]);
+    expect(replacesRequest(prepared, joined)).toBe(true);
+    expect(replacesRequest(prepared, { ...joined, txid: '00'.repeat(32) })).toBe(false);
+    expect(prepared.points.slice(0, 1)).toEqual(request.points);
+    const reviewed = await inspect(chain, ext, prepared);
+    expect(reviewed.participants.map(coin => coin.asset)).toEqual([ext.pay.roles[first], ext.pay.roles[second]]);
+    const one = await signProposal(chain, ext, prepared, wallets[first]);
+    const two = await signProposal(chain, ext, prepared, wallets[second]);
+    const { hex } = await finalizeProposal(chain, ext, merge(one, two));
+    expect(parseTransaction(hex).outputs).toContainEqual(createXnaOutput(action.to, COIN));
+    expect(backend.broadcast).not.toHaveBeenCalled();
+  });
+
+  it('rejects forged availability, cross-payment proofs and stale owners', async () => {
+    const { chain, action, a, b, rows, role } = await setup(true);
+    const request = await requestSigners(chain, ext, action);
+    const r = await inspect(chain, ext, request);
+    const signed = await offerToSign(chain, ext, r, a);
+    const other = await requestSigners(chain, ext, { ...action, amount: '200000000' });
+    expect(() => parseProposal(ext, encodeProposal({ ...signed, action: other.action }))).toThrow('request ID');
+    await expect(inspect(chain, ext, { ...other, availability: signed.availability })).rejects.toThrow('availability');
+    const forged = { ...signed, availability: [null, { ...signed.availability![0]!, point: request.points[0] }, null] };
+    expect((await inspect(chain, ext, forged)).p.availability).toEqual([null, null, null]);
+    const ready = await inspect(chain, ext, merge(signed, await offerToSign(chain, ext, r, b)));
+    rows.splice(
+      rows.findIndex(row => row.assetName === 'ALICE!'),
+      1,
+    );
+    role(recv(8), 'ALICE!');
+    await expect(prepareJoint(chain, ext, ready)).rejects.toThrow('Not enough responses');
+  });
+
+  it('returns all concurrent votes, refuses late approvals and pins the reviewed execution', async () => {
+    const { chain, plan, a, b, c, alice, bob, carl, mineRole, draft } = await setup(true);
+    const txs = [];
+    for (const [i, wallet] of [a, b, c].entries()) {
+      const preview = await prepareVote(chain, ext, wallet, { kind: 'approve', role: ext.pay.roles[i], plan });
+      txs.push((await signVote(chain, ext, wallet, preview)).hex);
+    }
+    mineRole(txs[0], 'ALICE!');
+    mineRole(txs[1], 'BOB!');
+    const ready = await inspectBallot(chain, ext, plan);
+    await expect(prepareVote(chain, ext, c, { kind: 'approve', role: 'CARL!', plan })).rejects.toThrow('Already approved');
+    mineRole(txs[2], 'CARL!');
+    await expect(executeBallot(chain, ext, ready)).rejects.toThrow('Transaction changed');
+    const all = await inspectBallot(chain, ext, plan);
+    expect(all.tx.fee).toBe(draft.tx.fee);
+    const { hex } = await executeBallot(chain, ext, all);
+    expect(parseTransaction(hex).outputs.slice(-3)).toEqual([transfer(alice, 'ALICE!'), transfer(bob, 'BOB!'), transfer(carl, 'CARL!')]);
+    expect(all.tx.fee).toBeGreaterThanOrEqual(BigInt(estimateTransactionSize(hex).vsize) * 1200n);
+  });
+
+  it('distinguishes open announcements from votes and recovers after expiry without the original funds', async () => {
+    const { cast, plan, ledger, chain, rows, alice, action } = await setup(true);
+    await cast('announce');
+    expect(await scanBallots(chain, ext)).toMatchObject({ pending: [plan], votes: [] });
+    await expect(inspectBallot(chain, ext, { ...plan, roles: plan.roles.slice(0, 2) })).rejects.toThrow('Unexpected voter');
+    await expect(inspectBallot(chain, ext, { ...plan, action: { ...action, to: recv(9) } })).rejects.toThrow('changed');
+    await expect(inspectBallot(chain, ext, { ...plan, action: { ...action, amount: '1' } })).rejects.toThrow('changed');
+    await expect(inspectBallot(chain, ext, { ...plan, T: plan.T + 1 })).rejects.toThrow('changed');
+    await cast('approve', true);
+    await cast('approve');
+    ledger.index = false;
+    ledger.height = plan.T;
+    rows.shift();
+    const inbox = await scanBallots(chain, ext);
+    expect(inbox.votes).toHaveLength(2);
+    expect(inbox.pending).toHaveLength(0);
+    expect(parseTransaction(await cast('recover')).outputs).toContainEqual(transfer(alice, 'ALICE!'));
+  });
+
+  it('allows the other roles to approve a new payment while one role is locked elsewhere', async () => {
+    const { cast, chain, b, c, action, mineRole, plan, ledger, rows } = await setup(true);
+    await cast('announce');
+    const second = await createBallot(chain, ext, { ...action, amount: '200000000' }, 15);
+    await cast('approve');
+    const waiting = await inspectBallot(chain, ext, second.plan);
+    expect(waiting.unavailable).toEqual(['ALICE!']);
+    expect(waiting.voters.every(p => !p.vote)).toBe(true);
+    for (const [roleName, wallet] of [
+      ['BOB!', b],
+      ['CARL!', c],
+    ] as const) {
+      const preview = await prepareVote(chain, ext, wallet, { kind: 'approve', role: roleName, plan: second.plan });
+      mineRole((await signVote(chain, ext, wallet, preview)).hex, roleName);
+    }
+    const ready = await inspectBallot(chain, ext, second.plan);
+    const { hex } = await executeBallot(chain, ext, ready);
+    expect(parseTransaction(hex).outputs).toContainEqual(createXnaOutput(action.to, 2n * COIN));
+    expect((await chain.holder('ALICE!', true)).voteHash).toBe(plan.hash);
+    expect(ledger.height).toBeLessThan(plan.T);
+    expect(rows.filter(row => row.assetName === 'ALICE!')).toHaveLength(1);
+  });
+
   it('finds older announcements through NIP-048 and ignores mismatched content and expired entries', async () => {
     const { cast, plan, ledger, chain, a, action, mineRole } = await setup();
     await cast('announce');

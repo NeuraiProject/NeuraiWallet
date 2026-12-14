@@ -9,7 +9,7 @@ import { useConnectApprovalGate } from '../../../hooks/useConnectApprovalGate';
 import { type Vault } from '../../../blue_modules/neurai/multivault/policy';
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
 import { type VaultRecord } from '../../../blue_modules/neurai/multivault/records';
-import { recheck, type Proposal, type Review } from '../../../blue_modules/neurai/multivault/proposals';
+import { recheck, replacesRequest, type Proposal, type Review } from '../../../blue_modules/neurai/multivault/proposals';
 import { chatInbox, chatParts, sendChatParts } from '../../../blue_modules/neurai/multivault/chat';
 import { Block, Btn, Title, Info, Option, short, ratio, type Run } from './UI';
 import { actionName } from './Proposals';
@@ -61,9 +61,16 @@ function ChatGroup({ v, wallet, record, save, run, open, review, close, visible,
   }, [selectedAsset, review, setIsPolling]);
   const inbox = useMemo(() => chatInbox(v, groupMessages), [v, groupMessages]);
   const available = inbox.filter(({ id, p }) => {
-    if (record.dismissedChat?.includes(id)) return false;
+    if (record.dismissedChat?.includes(id) || (p.availability && record.proposals.some(final => replacesRequest(final, p)))) return false;
     const known = record.proposals.find(other => other.txid === p.txid);
-    return !known || p.signatures.some((s, i) => s && !known.signatures[i]);
+    return (
+      !known ||
+      (p.availability
+        ? p.availability.some(
+            (s, i) => s && (s.point.txid !== known.availability?.[i]?.point.txid || s.point.vout !== known.availability?.[i]?.point.vout),
+          )
+        : p.signatures.some((s, i) => s && !known.signatures[i]))
+    );
   });
   // Keep the linked inbox current when the user is on another vault tab.
   useEffect(() => {
@@ -120,7 +127,7 @@ function ChatGroup({ v, wallet, record, save, run, open, review, close, visible,
                 title={
                   actionName(p.action.kind) +
                   ' · ' +
-                  ratio(p.signatures.filter(Boolean).length, p.signatures.length) +
+                  (p.availability ? loc.multivault.availabilityRequest : ratio(p.signatures.filter(Boolean).length, p.signatures.length)) +
                   ' · ' +
                   short(p.txid)
                 }

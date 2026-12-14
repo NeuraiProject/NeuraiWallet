@@ -110,16 +110,14 @@ async function signWithDevice(
  * hand a web site something that will not check out.
  */
 export async function signConnectMessage(
-  wallet: AbstractNeuraiWallet,
+  wallet: Pick<AbstractNeuraiWallet, 'getMessageSigningMaterial' | 'network'> & { type: string },
   address: string,
   message: string,
   options: ConnectSignOptions = {},
 ): Promise<ConnectSignature> {
   if (!address) throw new ConnectSignerError('no address to sign with');
 
-  // `type` is declared as the literal 'abstract' on the base class (see
-  // `asConnectWallet` in screen/connect/logic.ts), hence the widening.
-  if ((wallet.type as string) === HARDWARE_WALLET_TYPE) {
+  if (wallet.type === HARDWARE_WALLET_TYPE) {
     const signature = await signWithDevice(options.connectDevice, address, message);
     if (!verifyMessage(message, address, signature)) {
       throw new ConnectSignerError('the signature the device produced does not verify against the address');

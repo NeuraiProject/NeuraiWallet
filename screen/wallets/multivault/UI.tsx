@@ -29,6 +29,9 @@ export function errorText(error: unknown) {
   if (msg.startsWith('Unavailable roles · ')) return msg.replace('Unavailable roles', loc.multivault.unavailable);
   if (msg.startsWith('Insufficient funds for all issues')) return loc.multivault.budgetError;
   if (msg.startsWith('Insufficient')) return loc.multivault.fundsError;
+  if (msg.startsWith('Already approved')) return loc.multivault.alreadyApproved;
+  if (msg.includes('availability')) return loc.multivault.invalidResponse;
+  if (msg.startsWith('Transaction changed') || msg.startsWith('Not enough responses')) return loc.multivault.stale;
   if (msg.startsWith('Not enough blocks remaining')) return loc.multivault.tooLate;
   if (msg.startsWith('Expired or invalid voting period')) return loc.multivault.expired;
   if (msg.startsWith('Proposal too large for the chain')) return loc.multivault.publicSize;

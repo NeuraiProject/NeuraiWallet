@@ -3,6 +3,7 @@ import type { useVaultActivity } from '../../../hooks/useVaultActivity';
 import { useConnectApprovalGate } from '../../../hooks/useConnectApprovalGate';
 import type { TWallet } from '../../../class/wallets/types';
 import { check, type Vault } from '../../../blue_modules/neurai/multivault/policy';
+import { policyFor } from '../../../blue_modules/neurai/multivault/proposals';
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
 import {
   executeBallot,
@@ -51,7 +52,9 @@ export function PublicInbox({
             return (
               <Btn
                 key={plan.hash}
-                title={actionName(plan.action.kind) + ' · ' + ratio(approvals, plan.roles.length) + ' · ' + short(plan.hash)}
+                title={
+                  actionName(plan.action.kind) + ' · ' + ratio(approvals, policyFor(v, plan.action).required) + ' · ' + short(plan.hash)
+                }
                 onPress={() => run(async () => open({ review: await inspectBallot(await connectVault(wallet.getBackend()), v, plan) }))}
               />
             );
@@ -101,7 +104,7 @@ export function PublicReview({
   const [agree, confirm] = useState(false);
   const { requireUnlock } = useConnectApprovalGate();
   const count = r?.voters.filter(p => p.vote).length ?? 0;
-  const ready = !!r && count === r.voters.length;
+  const ready = !!r && count >= r.rule.required;
   const intent = vote?.intent;
   useStartAtTop((intent?.kind ?? 'public') + (intent?.role ?? ''));
   const prepare = async (role: string, kind: 'announce' | 'approve') => {
@@ -137,7 +140,7 @@ export function PublicReview({
         <>
           <Block>
             <Title>
-              {loc.multivault.onChain} · {ratio(count, r.voters.length)}
+              {loc.multivault.onChain} · {ratio(count, r.rule.required)}
             </Title>
             <Info emphasis>
               {loc.multivault.expiry} · {r.plan.T}
@@ -148,12 +151,18 @@ export function PublicReview({
           <ActionSummary v={v} a={r.plan.action} review={{ ...r, fee: r.tx.fee, change: r.tx.change }} id={r.plan.hash} onChain />
           <Block>
             <Title>{loc.multivault.returns}</Title>
+            {r.plan.open && <Info>{loc.multivault.openFee}</Info>}
+            {!!r.unavailable.length && (
+              <Info warn>
+                {loc.multivault.unavailable} · {r.unavailable.join(', ')}
+              </Info>
+            )}
             {r.voters.map(p => (
               <React.Fragment key={p.coin.asset}>
                 <Info emphasis={!!p.vote}>
                   {p.vote ? '✓' : '○'} {p.coin.asset} → {p.holder}
                 </Info>
-                {!p.vote && !vote && wallet.weOwnAddress(p.holder) && (
+                {!ready && !p.vote && !vote && r.voters.length >= r.rule.required && wallet.weOwnAddress(p.holder) && (
                   <>
                     {draft && (
                       <Btn

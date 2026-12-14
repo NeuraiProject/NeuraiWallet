@@ -46,6 +46,7 @@ export function distinct(points: Ref[]) {
 
 // Positronic relays a single data carrier of at most 1600 script bytes.
 // Accept one canonical push with the MultiVault ballot prefix only.
+const ballotPrefix = (hex?: string) => hex?.startsWith('4d564231') || hex?.startsWith('4d564232');
 export function noteBytes(outputs: { scriptPubKeyHex: string; valueSats: bigint }[]): Buffer | undefined {
   const notes = outputs.filter(o => o.scriptPubKeyHex.startsWith('6a'));
   if (notes.length !== 1 || notes[0].valueSats !== 0n) return;
@@ -53,7 +54,7 @@ export function noteBytes(outputs: { scriptPubKeyHex: string; valueSats: bigint 
   if (script.length > 3200) return;
   const op = script.slice(2, 4);
   const bytes = Buffer.from(script.slice(op === '4d' ? 8 : op === '4c' ? 6 : 4), 'hex');
-  if (bytesToHex(bytes.subarray(0, 4)) !== '4d564231') return;
+  if (!ballotPrefix(bytesToHex(bytes.subarray(0, 4)))) return;
   if (bytesToHex(encodeNullDataScript(bytes, { allowNonStandard: true })) === script) return bytes;
 }
 
@@ -101,7 +102,7 @@ export class VaultChain {
       messages: { txid: string; vout: number; op_return_matches?: boolean; op_return?: string }[];
     }>('getchannelmessages', [owner(role), { from_height: from, limit: 128 }]);
     check(result?.channel === role && Array.isArray(result.messages), 'Channel index unavailable');
-    return result.messages.filter(m => m.op_return_matches && m.op_return?.startsWith('4d564231')).slice(-16);
+    return result.messages.filter(m => m.op_return_matches && ballotPrefix(m.op_return)).slice(-16);
   }
 
   async coin(point: Ref, readVote = false): Promise<Coin> {
@@ -166,11 +167,11 @@ export class VaultChain {
     return coin;
   }
 
-  async lookupRoles(v: Vault) {
+  async lookupRoles(v: Vault, eligible = v.pay.roles) {
     const roles: Coin[] = [];
     const unavailable: string[] = [];
-    for (let i = 0; i < v.pay.roles.length; i += 3) {
-      const names = v.pay.roles.slice(i, i + 3);
+    for (let i = 0; i < eligible.length; i += 3) {
+      const names = eligible.slice(i, i + 3);
       const group = await Promise.allSettled(
         names.map(async name => {
           const coin = await this.holder(name);

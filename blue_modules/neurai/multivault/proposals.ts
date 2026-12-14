@@ -1,3 +1,5 @@
+import type { TWallet } from '../../../class/wallets/types';
+import { parseAvailability, requestId, verifyAvailability, respond, type Availability } from './availability';
 import { parseRoleSignature, readRoleSignature, signVaultInputs, verifyRoleSignature, type RoleSignature } from './signatures';
 import { Buffer } from 'buffer';
 import {
@@ -12,7 +14,7 @@ import { assertNoDuplicateJsonKeys } from '@neuraiproject/neurai-rpc';
 import { buildAssetAuthArgs, buildAuthScriptWitnessNoAuth, bytesToHex } from '@neuraiproject/neurai-scripts';
 import { address, announcement, burn, check, parseVault, type Vault } from './policy';
 import { ref, distinct, type Ref, type Coin, type VaultChain } from './chain';
-import { build, issue, take, transfer, fund } from './transactions';
+import { build, issue, take, transfer, fund, estimateQuorum, type VoteFunding } from './transactions';
 import type { PsbtWallet } from '../connect/psbt';
 import { parseMoneySats } from '../amounts';
 
@@ -35,6 +37,9 @@ export interface Proposal {
   points: Ref[];
   txid: string;
   signatures: (RoleSignature | null)[];
+  // mvd1 requests have shared inputs only. txid is the request ID until
+  // a separate mvp1 transaction is built and reviewed by the volunteers.
+  availability?: Availability;
 }
 export const isAdmin = (action: Action) => action.kind === 'reserve' || action.kind === 'issue' || action.kind === 'migrate';
 export function policyFor(v: Vault, action: Action) {
@@ -82,16 +87,34 @@ export function parseAction(v: Vault, a: Action): Action {
 }
 
 export function encodeProposal(p: Proposal) {
-  return 'mvp1:' + JSON.stringify(p);
+  return (p.availability ? 'mvd1:' : 'mvp1:') + JSON.stringify(p);
 }
 export function parseProposal(v: Vault, text: string): Proposal {
-  check(text.startsWith('mvp1:') && text.length <= MAX_PROPOSAL_CHARS, 'Expected a MultiVault proposal');
+  const request = text.startsWith('mvd1:');
+  check((request || text.startsWith('mvp1:')) && text.length <= MAX_PROPOSAL_CHARS, 'Expected a MultiVault proposal');
   const raw = text.slice(5);
   assertNoDuplicateJsonKeys(raw);
   const p = JSON.parse(raw) as Proposal;
   check(p.vault === v.id && typeof p.txid === 'string' && /^[a-f0-9]{64}$/.test(p.txid), 'Wrong vault or proposal ID');
   const action = parseAction(v, p.action);
   const rule = policyFor(v, action);
+  if (request) {
+    check(
+      rule.required < rule.roles.length &&
+        Array.isArray(p.signatures) &&
+        p.signatures.length === 0 &&
+        p.availability &&
+        Array.isArray(p.points) &&
+        p.points.length > 0 &&
+        p.points.length <= 96 - rule.required,
+      'Invalid open request',
+    );
+    const points = p.points.map(ref);
+    distinct(points);
+    check(p.txid === requestId(v.id, action, points), 'Wrong availability request ID');
+    return { vault: v.id, action, points, txid: p.txid, signatures: [], availability: parseAvailability(rule, p.availability) };
+  }
+  check(p.availability === undefined, 'Unexpected availability responses');
   check(
     Array.isArray(p.signatures) &&
       p.signatures.length === rule.required &&
@@ -149,14 +172,8 @@ async function checkAction(chain: VaultChain, v: Vault, a: Action): Promise<stri
   return [];
 }
 
-export async function propose(chain: VaultChain, v: Vault, input: Action, selected: string[], voteLocks = false): Promise<Proposal> {
-  const a = parseAction(v, input);
+export async function fundAction(chain: VaultChain, v: Vault, a: Action, participants: Coin[], voteLocks: VoteFunding = false) {
   const rule = policyFor(v, a);
-  check(selected.length === rule.required && selected.every(r => rule.roles.includes(r)), 'Select the required roles');
-  await checkAction(chain, v, a);
-  const participants: Coin[] = [];
-  for (const role of selected.slice().sort()) participants.push(await chain.holder(role));
-  validateRoles(v, a, participants);
   const assets: Coin[] = [];
   if (isAdmin(a) && a.kind !== 'reserve') {
     const parent = await chain.holder(v.root + '!');
@@ -165,18 +182,39 @@ export async function propose(chain: VaultChain, v: Vault, input: Action, select
   } else if (a.kind === 'asset') {
     assets.push(...(await take(chain, await chain.indexed([rule.address], a.name), BigInt(a.amount))));
   }
-  const tx = await fund(
-    chain,
-    [rule.address],
-    assets,
-    outputs(v, a, assets, participants),
-    rule.address,
-    rule.script,
-    participants,
-    [],
-    voteLocks,
-  );
+  return fund(chain, [rule.address], assets, outputs(v, a, assets, participants), rule.address, rule.script, participants, [], voteLocks);
+}
+
+export async function propose(chain: VaultChain, v: Vault, input: Action, selected: string[], voteLocks = false): Promise<Proposal> {
+  const a = parseAction(v, input);
+  const rule = policyFor(v, a);
+  check(selected.length === rule.required && selected.every(r => rule.roles.includes(r)), 'Select the required roles');
+  await checkAction(chain, v, a);
+  const participants: Coin[] = [];
+  for (const role of selected.slice().sort()) participants.push(await chain.holder(role));
+  validateRoles(v, a, participants);
+  const tx = await fundAction(chain, v, a, participants, voteLocks);
   return { vault: v.id, action: a, points: tx.inputs.map(ref), txid: tx.txid, signatures: participants.map(() => null) };
+}
+
+async function eligibleCoins(chain: VaultChain, v: Vault, action: Action) {
+  const rule = policyFor(v, action);
+  const { roles, unavailable } = await chain.lookupRoles(v, rule.roles);
+  check(roles.length >= rule.required, 'Unavailable roles · ' + unavailable.join(', '));
+  return roles;
+}
+
+// The request reserves no owner inputs. Only the vault outpoints travel with
+// it, so independent replies can be merged in any order.
+export async function requestSigners(chain: VaultChain, v: Vault, input: Action): Promise<Proposal> {
+  const action = parseAction(v, input);
+  const rule = policyFor(v, action);
+  if (rule.required === rule.roles.length) return propose(chain, v, action, rule.roles);
+  await checkAction(chain, v, action);
+  const estimate = estimateQuorum(await eligibleCoins(chain, v, action), rule.required);
+  const tx = await fundAction(chain, v, action, estimate);
+  const points = tx.inputs.slice(0, -estimate.length).map(ref);
+  return { vault: v.id, action, points, txid: requestId(v.id, action, points), signatures: [], availability: rule.roles.map(() => null) };
 }
 
 export async function inspect(chain: VaultChain, v: Vault, input: Proposal) {
@@ -185,25 +223,30 @@ export async function inspect(chain: VaultChain, v: Vault, input: Proposal) {
   const nextHolders = await checkAction(chain, v, p.action);
   const coins: Coin[] = [];
   for (let i = 0; i < p.points.length; i += 4) coins.push(...(await Promise.all(p.points.slice(i, i + 4).map(point => chain.coin(point)))));
-  const shared = coins.slice(0, -rule.required);
-  const participants = coins.slice(-rule.required);
-  validateRoles(v, p.action, participants);
+  const shared = p.availability ? coins : coins.slice(0, -rule.required);
+  const participants = p.availability ? await eligibleCoins(chain, v, p.action) : coins.slice(-rule.required);
+  if (p.availability) p.availability = verifyAvailability(p.txid, rule, participants, p.availability);
+  else validateRoles(v, p.action, participants);
   check(shared.every(c => c.address === rule.address) && shared[0].asset === 'XNA', 'Unexpected vault input');
   const assets = shared.filter(c => c.asset !== 'XNA');
-  const tx = build(coins, outputs(v, p.action, assets, participants), rule.address, rule.script, shared.length);
-  check(tx && tx.txid === p.txid, 'Transaction does not match the proposal');
+  const sizing = p.availability ? estimateQuorum(participants, rule.required) : participants;
+  const tx = build([...shared, ...sizing], outputs(v, p.action, assets, sizing), rule.address, rule.script, shared.length);
+  check(tx && (p.availability || tx.txid === p.txid), 'Transaction does not match the proposal');
   const decoded = decodePsbt(tx.psbt);
-  const psbt = p.signatures.reduce((current, sig, i) => {
-    if (!sig) return current;
-    const index = shared.length + i;
-    const update = verifyRoleSignature(decoded, index, participants[i].address, sig);
-    return updatePsbtInput(current, index, update);
-  }, tx.psbt);
+  const psbt = p.availability
+    ? ''
+    : p.signatures.reduce((current, sig, i) => {
+        if (!sig) return current;
+        const index = shared.length + i;
+        const update = verifyRoleSignature(decoded, index, participants[i].address, sig);
+        return updatePsbtInput(current, index, update);
+      }, tx.psbt);
   return {
     p,
     rule,
     psbt,
     participants,
+    shared,
     nextHolders,
     offset: shared.length,
     fee: tx.fee,
@@ -214,8 +257,23 @@ export async function inspect(chain: VaultChain, v: Vault, input: Proposal) {
 }
 export type Review = Awaited<ReturnType<typeof inspect>>;
 
+// Match the exact vault inputs and action when a signed proposal replaces
+// its availability request, including on other devices receiving the file.
+export function replacesRequest(final: Proposal, request: Proposal) {
+  return (
+    !!request.availability &&
+    !final.availability &&
+    request.txid === requestId(final.vault, final.action, final.points.slice(0, -final.signatures.length))
+  );
+}
+
 export function merge(a: Proposal, b: Proposal): Proposal {
   check(a.txid === b.txid && a.vault === b.vault && a.signatures.length === b.signatures.length, 'Different proposals');
+  if (a.availability || b.availability) {
+    const other = b.availability;
+    check(a.availability && other && a.availability.length === other.length, 'Different requests');
+    return { ...a, availability: a.availability.map((reply, i) => reply ?? other[i]) };
+  }
   return { ...a, signatures: a.signatures.map((sig, i) => sig ?? b.signatures[i]) };
 }
 
@@ -230,8 +288,41 @@ export async function recheck(chain: VaultChain, v: Vault, p: Proposal, expected
   return current;
 }
 
+export async function offerToSign(chain: VaultChain, v: Vault, review: Review, wallet: TWallet) {
+  const { p, participants, rule } = await recheck(chain, v, review.p, review.nextHolders);
+  check(p.availability, 'Expected an open request');
+  let added = false;
+  for (const coin of participants) {
+    const i = rule.roles.indexOf(coin.asset);
+    if (p.availability[i] || !wallet.weOwnAddress(coin.address)) continue;
+    check(
+      review.participants.some(c => c.asset === coin.asset && c.txid === coin.txid && c.vout === coin.vout),
+      'Role holders have changed',
+    );
+    p.availability[i] = await respond(wallet, p.txid, coin);
+    added = true;
+  }
+  check(added, 'This wallet has no unsigned role in the proposal');
+  return p;
+}
+
+export async function prepareJoint(chain: VaultChain, v: Vault, review: Review): Promise<Proposal> {
+  const { p, participants, rule, shared } = await recheck(chain, v, review.p, review.nextHolders);
+  check(p.availability, 'Expected an open request');
+  // Canonical role order makes independent devices agree even when replies
+  // arrived in a different order. Do not select different vault inputs.
+  const selected = participants.filter(c => p.availability![rule.roles.indexOf(c.asset)]).slice(0, rule.required);
+  check(selected.length === rule.required, 'Not enough responses');
+  validateRoles(v, p.action, selected);
+  const assets = shared.filter(c => c.asset !== 'XNA');
+  const tx = build([...shared, ...selected], outputs(v, p.action, assets, selected), rule.address, rule.script, shared.length);
+  check(tx, 'Insufficient confirmed balance');
+  return { vault: v.id, action: p.action, points: tx.inputs.map(ref), txid: tx.txid, signatures: selected.map(() => null) };
+}
+
 export async function signProposal(chain: VaultChain, v: Vault, p: Proposal, wallet: PsbtWallet, expected: string[] = []) {
   const reviewed = await recheck(chain, v, p, expected);
+  check(!reviewed.p.availability, 'Prepare the transaction before signing');
   const { participants, offset, psbt } = reviewed;
   const signInputs = participants.flatMap((c, i) =>
     !reviewed.p.signatures[i] && wallet.weOwnAddress(c.address) ? [{ address: c.address, index: i + offset }] : [],
@@ -247,7 +338,7 @@ export async function signProposal(chain: VaultChain, v: Vault, p: Proposal, wal
 }
 export async function finalizeProposal(chain: VaultChain, v: Vault, p: Proposal, expected: string[] = []) {
   const review = await recheck(chain, v, p, expected);
-  check(review.p.signatures.every(Boolean), 'Not enough signatures');
+  check(!review.p.availability && review.p.signatures.every(Boolean), 'Not enough signatures');
   const finalScriptWitness = buildAuthScriptWitnessNoAuth({
     args: buildAssetAuthArgs(),
     witnessScript: Buffer.from(review.rule.script, 'hex'),

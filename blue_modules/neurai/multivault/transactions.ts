@@ -58,16 +58,47 @@ const unsigned = (inputs: Coin[], outputs: SerializedTxOutput[]) =>
 // The unsigned transaction already includes the 41-byte base of each input.
 // Keep the original HD/ECDSA allowance so older proposals reconstruct identically.
 const signatureVbytes = (coin: Coin) => (decodeAddress(coin.address).type === 'pq' ? VBYTES.pqInputVbytes - 41 : 112);
-export function build(inputs: Coin[], outputs: SerializedTxOutput[], change: string, script?: string, sharedCount = 0, voteLocks = false) {
+// Use the most expensive eligible quorum to estimate a joint request. The
+// final transaction recalculates the fee for the actual volunteers.
+export function estimateQuorum(roles: Coin[], required: number) {
+  const size = (c: Coin) => signatureVbytes(c) + transfer(c.address, c.asset).scriptPubKeyHex.length / 2;
+  return roles
+    .map(coin => ({ coin, size: size(coin) }))
+    .sort((a, b) => b.size - a.size)
+    .slice(0, required)
+    .map(r => r.coin);
+}
+
+// Open votes must have identical fees and change for every subset, including
+// simultaneous votes above the threshold. Reserve room for all eligible locks
+// and 34-byte destinations. Only real, confirmed returns go in the transaction.
+export type VoteFunding = boolean | { roles: string[]; suffix: number };
+export function build(
+  inputs: Coin[],
+  outputs: SerializedTxOutput[],
+  change: string,
+  script?: string,
+  sharedCount = 0,
+  voteLocks: VoteFunding = false,
+) {
   distinct(inputs);
   const funds = inputs.reduce((sum, c) => sum + (c.asset === 'XNA' ? c.amount : 0n), 0n);
   const spent = outputs.reduce((sum, o) => sum + o.valueSats, 0n);
   const dummy = createXnaOutput(change, 1n);
-  const bytes =
-    unsigned(inputs, [dummy, ...outputs]).length / 2 +
-    inputs.slice(sharedCount).reduce((size, coin) => size + (voteLocks ? 112 : signatureVbytes(coin)), 0) +
-    sharedCount * Math.ceil(((script?.length ?? 0) / 2 + 16) / 4) +
-    12;
+  let approvalSize: number;
+  if (typeof voteLocks === 'object') {
+    const end = outputs.length - voteLocks.suffix;
+    const prefix = end - (inputs.length - sharedCount);
+    check(prefix >= 0 && end <= outputs.length, 'Invalid vote layout');
+    const fixed = [...outputs.slice(0, prefix), ...outputs.slice(end)];
+    const returns = voteLocks.roles.map(role => transfer(change, role));
+    approvalSize = unsigned(inputs.slice(0, sharedCount), [dummy, ...fixed, ...returns]).length / 2 + returns.length * (41 + 112);
+  } else {
+    approvalSize =
+      unsigned(inputs, [dummy, ...outputs]).length / 2 +
+      inputs.slice(sharedCount).reduce((size, coin) => size + (voteLocks ? 112 : signatureVbytes(coin)), 0);
+  }
+  const bytes = approvalSize + sharedCount * Math.ceil(((script?.length ?? 0) / 2 + 16) / 4) + 12;
   const fee = (BigInt(bytes) * rate + 999n) / 1000n;
   const rest = funds - spent - fee;
   if (rest < 0n) return;
@@ -89,7 +120,7 @@ export async function fund(
   sharedScript?: string,
   roles: Coin[] = [],
   futureIssues: string[] = [],
-  voteLocks = false,
+  voteLocks: VoteFunding = false,
 ) {
   const rows = await chain.indexed(addresses);
   const spend = sumSats(outputs.map(o => o.valueSats));

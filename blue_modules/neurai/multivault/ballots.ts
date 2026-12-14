@@ -21,13 +21,13 @@ import {
 } from '@neuraiproject/neurai-scripts';
 import { address, burn, check, parseVault, type Vault } from './policy';
 import { COIN, marker, noteBytes, distinct, ref, type Ref, type Coin, type VaultChain } from './chain';
-import { outputs, parseAction, policyFor, propose, validateRoles, type Action } from './proposals';
+import { fundAction, outputs, parseAction, policyFor, propose, validateRoles, type Action } from './proposals';
 import { build, fund, transfer, type Account } from './transactions';
 import { signVaultInputs } from './signatures';
 
-// P2AH policy v1 commits to every output, including the owner returns. The
-// voting transactions replace the selected owner outpoints, never the vault
-// outpoints. Each lock carries the full recipe so recovery needs no journal.
+// MVB1 fixed all owner returns in the proposal. MVB2 uses the same P2AH
+// contract, with only the voter inputs and their lock-enforced returns left
+// open. Keep both formats for execution and independent timeout recovery.
 // Leave room for an announcement, at least one confirmed round of votes
 // and execution in the following block.
 export const MIN_VOTE_BLOCKS = 3;
@@ -38,6 +38,7 @@ export interface Ballot {
   action: Action;
   points: Ref[];
   roles: string[];
+  open?: true;
   T: number;
 }
 type Entry = { plan: Ballot; role: string; back: string; locked: boolean };
@@ -49,9 +50,13 @@ function note(v: Vault, { plan, role, back, locked }: Entry) {
     Buffer.from(txid, 'hex').copy(packed, i * 36);
     packed.writeUInt32LE(vout, i * 36 + 32);
   });
-  const indexes = plan.roles.map(r => v.pay.roles.indexOf(r));
+  const indexes = plan.open ? [] : plan.roles.map(r => v.pay.roles.indexOf(r));
   const tuple = [plan.vault, plan.T, plan.action, packed.toString('base64'), indexes, v.pay.roles.indexOf(role), back, locked];
-  const bytes = Buffer.concat([Buffer.from('MVB1'), Buffer.from(plan.hash, 'hex'), Buffer.from(JSON.stringify(tuple))]);
+  const bytes = Buffer.concat([
+    Buffer.from(plan.open ? 'MVB2' : 'MVB1'),
+    Buffer.from(plan.hash, 'hex'),
+    Buffer.from(JSON.stringify(tuple)),
+  ]);
   check(bytes.length <= 1596, 'Proposal too large for the chain');
   return bytes;
 }
@@ -63,8 +68,12 @@ function readNote(v: Vault, bytes: Buffer): Entry {
   const action = parseAction(v, input);
   const rule = policyFor(v, action);
   const role = v.pay.roles[n];
-  check(Array.isArray(indexes) && indexes.length === rule.required && Number.isInteger(n) && rule.roles.includes(role), 'Unexpected roles');
-  const roles: string[] = indexes.map((index: number) => v.pay.roles[index]);
+  const open = bytes.subarray(0, 4).toString() === 'MVB2';
+  check(
+    Array.isArray(indexes) && indexes.length === (open ? 0 : rule.required) && Number.isInteger(n) && rule.roles.includes(role),
+    'Unexpected roles',
+  );
+  const roles: string[] = open ? rule.roles.slice() : indexes.map((index: number) => v.pay.roles[index]);
   check(roles.includes(role) && roles.every((r, i) => rule.roles.includes(r) && (!i || roles[i - 1] < r)), 'Unexpected voter');
   check(typeof packed === 'string', 'Invalid public outpoints');
   const buf = Buffer.from(packed, 'base64');
@@ -73,7 +82,7 @@ function readNote(v: Vault, bytes: Buffer): Entry {
     ref({ txid: bytesToHex(buf.subarray(i * 36, i * 36 + 32)), vout: buf.readUInt32LE(i * 36 + 32) }),
   );
   distinct(points);
-  const plan = { hash, vault, T, roles, points, action };
+  const plan: Ballot = { hash, vault, T, roles, points, action, ...(open ? { open: true } : {}) };
   const entry = { plan, role, back: address(back, true), locked };
   check(note(v, entry).equals(bytes), 'Noncanonical public proposal');
   return entry;
@@ -126,6 +135,11 @@ async function resolveRole(chain: VaultChain, v: Vault, name: string) {
   return { coin, vote, holder: vote?.back ?? address(coin.address, true) };
 }
 
+// Issuance metadata and the new owner/unit outputs must stay at the end.
+function funding(v: Vault, action: Action) {
+  return { roles: policyFor(v, action).roles, suffix: action.kind === 'issue' ? 3 : action.kind === 'migrate' ? 1 : 0 };
+}
+
 async function review(chain: VaultChain, v: Vault, plan: Ballot) {
   const { action, points, T } = plan;
   const rule = policyFor(v, action);
@@ -134,15 +148,35 @@ async function review(chain: VaultChain, v: Vault, plan: Ballot) {
   const shared: Coin[] = [];
   for (let i = 0; i < points.length; i += 4) shared.push(...(await Promise.all(points.slice(i, i + 4).map(point => chain.coin(point)))));
   check(shared[0]?.asset === 'XNA' && shared.every(c => c.address === rule.address), 'Unexpected vault input');
-  const voters = [];
-  for (const name of plan.roles) voters.push(await resolveRole(chain, v, name));
-  const participants = voters.map(p => ({ ...p.coin, address: p.holder }));
-  validateRoles(v, action, participants);
+  if (plan.open) check(plan.roles.length === rule.roles.length && plan.roles.every((r, i) => r === rule.roles[i]), 'Unexpected voter list');
+  const voters: Awaited<ReturnType<typeof resolveRole>>[] = [];
+  const unavailable: string[] = [];
+  for (let i = 0; i < plan.roles.length; i += 3) {
+    const names = plan.roles.slice(i, i + 3);
+    const group = await Promise.allSettled(names.map(name => resolveRole(chain, v, name)));
+    group.forEach((result, j) => {
+      if (result.status === 'rejected') {
+        if (!plan.open) throw result.reason;
+        unavailable.push(names[j]);
+        return;
+      }
+      const { vote } = result.value;
+      if (plan.open && vote && (!vote.plan.open || vote.plan.hash !== plan.hash || !note(v, vote).equals(note(v, { ...vote, plan })))) {
+        unavailable.push(names[j]);
+      } else voters.push(result.value);
+    });
+  }
+  // An unrelated unavailable owner must never block a valid quorum.
+  const included = plan.open ? voters.filter(p => p.vote) : voters;
+  const participants = included.map(p => ({ ...p.coin, address: p.holder }));
+  if (!plan.open) validateRoles(v, action, participants);
   const assets = shared.filter(c => c.asset !== 'XNA');
-  const tx = build([...shared, ...participants], outputs(v, action, assets, participants), rule.address, rule.script, shared.length, true);
+  const mode = plan.open ? funding(v, action) : true;
+  const tx = build([...shared, ...participants], outputs(v, action, assets, participants), rule.address, rule.script, shared.length, mode);
   check(tx, 'Insufficient funds for execution');
   const txOutputs = parseTransaction(tx.unsignedTx).outputs;
-  const args = { c: shared.length, a: txOutputs.length, b: 0, T };
+  const b = typeof mode === 'object' ? mode.suffix : 0;
+  const args = { c: shared.length, a: txOutputs.length - b - (plan.open ? included.length : 0), b, T };
   const hash = bytesToHex(assetAuthProposalHash({ ...args, chain: 'testnet', rawTx: tx.unsignedTx }));
   check(!plan.hash || plan.hash === hash, 'The proposal or owner addresses changed');
   check(
@@ -158,6 +192,7 @@ async function review(chain: VaultChain, v: Vault, plan: Ballot) {
   return {
     plan: { ...plan, hash },
     voters,
+    unavailable,
     args,
     tx,
     txOutputs,
@@ -169,18 +204,28 @@ async function review(chain: VaultChain, v: Vault, plan: Ballot) {
 }
 export type BallotReview = Awaited<ReturnType<typeof review>>;
 
-export async function createBallot(chain: VaultChain, v: Vault, action: Action, roles: string[], blocks: number) {
+export async function createBallot(
+  chain: VaultChain,
+  v: Vault,
+  input: Action,
+  ...options: [blocks: number] | [roles: string[], blocks: number]
+) {
+  const blocks = options.length === 1 ? options[0] : options[1];
   check(Number.isSafeInteger(blocks) && blocks >= MIN_VOTE_BLOCKS && blocks <= MAX_VOTE_BLOCKS, 'Invalid voting period');
-  const p = await propose(chain, v, action, roles, true);
+  const action = parseAction(v, input);
+  const rule = policyFor(v, action);
   const T = (await chain.height()) + blocks;
-  const draft = await review(chain, v, {
-    vault: v.id,
-    hash: '',
-    action: p.action,
-    points: p.points.slice(0, -roles.length),
-    roles: roles.slice().sort(),
-    T,
-  });
+  const plan = { vault: v.id, hash: '', action, T };
+  let draft: BallotReview;
+  if (options.length === 1) {
+    const tx = await fundAction(chain, v, action, [], funding(v, action));
+    draft = await review(chain, v, { ...plan, points: tx.inputs.map(ref), roles: rule.roles.slice(), open: true });
+    check(draft.voters.length >= rule.required, 'Unavailable roles · ' + draft.unavailable.join(', '));
+  } else {
+    const roles = options[0].slice().sort();
+    const p = await propose(chain, v, action, roles, true);
+    draft = await review(chain, v, { ...plan, points: p.points.slice(0, -roles.length), roles });
+  }
   for (const { coin, holder } of draft.voters) note(v, { plan: draft.plan, role: coin.asset, back: holder, locked: true });
   return draft;
 }
@@ -260,6 +305,8 @@ export async function prepareVote(chain: VaultChain, v: Vault, wallet: Account, 
     check(!vote, 'Role already locked');
     check(plan.T - (await chain.height()) >= (kind === 'announce' ? MIN_VOTE_BLOCKS : 2), 'Not enough blocks remaining');
     const current = await inspectBallot(chain, v, plan);
+    check(current.voters.filter(p => p.vote).length < current.rule.required, 'Already approved');
+    check(current.voters.length >= current.rule.required, 'Unavailable roles · ' + current.unavailable.join(', '));
     nextHolders = current.nextHolders;
     check(
       current.voters.some(p => p.coin.asset === role && p.coin.txid === coin.txid && p.coin.vout === coin.vout),
@@ -300,10 +347,13 @@ export async function signVote(chain: VaultChain, v: Vault, wallet: Account, exp
 export async function executeBallot(chain: VaultChain, v: Vault, expected: BallotReview) {
   const { tx, args, rule, voters, txOutputs, nextHolders } = await inspectBallot(chain, v, expected.plan);
   check(expected.nextHolders.join() === nextHolders.join(), 'Role holders have changed');
+  const approved = voters.filter(p => p.vote);
+  check(approved.length >= rule.required, 'Not enough votes');
+  if (expected.plan.open) check(tx.txid === expected.tx.txid, 'Transaction changed. Review it again.');
   const custody = witness(Buffer.from(rule.script, 'hex'), buildAssetAuthArgs(args));
   let psbt = tx.psbt;
   for (let i = 0; i < args.c; i++) psbt = updatePsbtInput(psbt, i, { finalScriptWitness: custody });
-  for (const [i, { vote }] of voters.entries()) {
+  for (const [i, { vote }] of approved.entries()) {
     check(vote, 'Not enough votes');
     const script = transfer(vote.back, vote.role).scriptPubKeyHex;
     const returnOutput = txOutputs.findIndex(o => o.scriptPubKeyHex === script);
