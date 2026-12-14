@@ -1,6 +1,6 @@
 import React from 'react';
-import { DeviceEventEmitter, Platform, ScrollView, StyleSheet, TextInput } from 'react-native';
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { Alert, DeviceEventEmitter, Platform, ScrollView, StyleSheet, TextInput } from 'react-native';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react-native';
 import { ThemeProvider } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { getAddressPair, getPQAddress } from '@neuraiproject/neurai-key';
@@ -11,26 +11,61 @@ import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
 import { BlueDefaultTheme } from '../../components/themes';
 import { createVault, groupRoles, parseVault } from '../../blue_modules/neurai/multivault/policy';
+import HomeWalletsPanel from '../../components/home/HomeWalletsPanel';
+import VaultCards from '../../components/home/VaultCards';
+import WalletsAdd from '../../screen/wallets/Add';
 import MultiVault from '../../screen/wallets/multivault/MultiVault';
+import { useVaultActivity } from '../../hooks/useVaultActivity';
+import { Editor } from '../../screen/wallets/multivault/Proposals';
+import { VaultChat } from '../../screen/wallets/multivault/VaultChat';
+import * as ballots from '../../blue_modules/neurai/multivault/ballots';
+import { chatParts } from '../../blue_modules/neurai/multivault/chat';
+import { type Proposal } from '../../blue_modules/neurai/multivault/proposals';
 import { Setup } from '../../screen/wallets/multivault/Setup';
 import loc from '../../loc';
 
-const mockNavigation = { navigate: jest.fn(), push: jest.fn() };
-const mockRoute: { params?: { walletID: string } } = {};
+const mockNavigation = { navigate: jest.fn(), push: jest.fn(), goBack: jest.fn(), closeDrawer: jest.fn() };
+const mockRoute: { params?: { walletID: string; vaultID?: string } } = {};
 const mockStorage: { wallets: TWallet[]; saveToDisk: jest.Mock } = { wallets: [], saveToDisk: jest.fn() };
 const mockIndexed = jest.fn();
 const mockDiscover = jest.fn();
+const mockHeight = jest.fn(async () => 432);
+const mockChatMessages: { sender: string; message: string }[] = [];
+const mockSend = jest.fn();
+const mockSetPolling = jest.fn();
+jest.mock('../../hooks/useDePINChat', () => ({
+  useDePINChat: () => ({ groupMessages: mockChatMessages, sendMessage: mockSend, setIsPolling: mockSetPolling }),
+}));
+jest.mock('../../hooks/useDepinChatIdentity', () => () => ({ address: 'my-chat-address' }));
+jest.mock('../../hooks/useDepinChatSetup', () => () => ({
+  rpc: jest.fn(),
+  registered: true,
+  serverInfo: { enabled: true, token: '&TEAM', maxmessagesize: 1024 },
+  chatAssets: { '&TEAM/VAULT': 1, '&TEAM!': 1, '&TEAMX': 1, '&OTHER': 1 },
+}));
+jest.mock('../../hooks/useConnectApprovalGate', () => ({ useConnectApprovalGate: () => ({ requireUnlock: async () => true }) }));
 jest.mock('@react-navigation/native', () => ({
   ...jest.requireActual('@react-navigation/native'),
   useRoute: () => mockRoute,
   useIsFocused: () => true,
   usePreventRemove: jest.fn(),
 }));
+jest.mock('../../blue_modules/currency', () => ({
+  ...jest.requireActual('../../blue_modules/currency'),
+  satoshiToLocalCurrency: () => '$0.00',
+}));
+jest.mock('@react-navigation/drawer', () => ({ useDrawerStatus: () => 'open' }));
+jest.mock('../../hooks/useHomeWallet', () => ({
+  useHomeWallet: () => ({ wallet: mockStorage.wallets[0], network: 'testnet', select: jest.fn() }),
+}));
 jest.mock('../../hooks/context/useStorage', () => ({ useStorage: () => mockStorage }));
 jest.mock('../../hooks/useExtendedNavigation', () => ({ useExtendedNavigation: () => mockNavigation }));
 jest.mock('../../components/QRCode', () => () => null);
+jest.mock('../../hooks/useAppState', () => () => ({ currentAppState: 'active' }));
 jest.mock('../../blue_modules/neurai/multivault/chain', () => ({
+  ...jest.requireActual('../../blue_modules/neurai/multivault/chain'),
   connectVault: async () => ({
+    height: mockHeight,
     indexed: mockIndexed,
     discover: mockDiscover,
     roles: async () => [{ address: 'tAlice' }, { address: 'tBob' }, { address: 'tCarl' }],
@@ -261,5 +296,283 @@ describe('MultiVault entry and personal holdings', () => {
     expect(screen.getByLabelText(labels.role + ' 1').props.value).toBe('BOB!');
     expect(screen.getByLabelText(labels.role + ' 2').props.value).toBe('ALICE!');
     expect(screen.getByLabelText(labels.role + ' 3').props.value).toBe('');
+  });
+});
+
+describe('MultiVault side menu', () => {
+  const roles = groupRoles('&TEAM', 3);
+  const group = createVault({ root: '&TEAM', roles, payments: 2, admins: roles, required: 3 });
+  const external = createVault({ roles: ['ALICE!', 'BOB!', 'CARL!'], payments: 3 });
+  const treasury = { code: group.code, label: 'Treasury', proposals: [] };
+  const destinations = roles.map((_, i) => getAddressPair('xna-legacy-test', seed, 0, i).external.address);
+  const shared = { code: external.code, label: 'MultiVault ' + external.id.slice(0, 6), proposals: [] };
+  const drawer = { navigation: mockNavigation } as unknown as React.ComponentProps<typeof HomeWalletsPanel>;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRoute.params = undefined;
+    mockStorage.wallets = [];
+    mockIndexed.mockResolvedValue([]);
+  });
+
+  it('exposes Add MultiVault alongside import even before changing the network in Add Wallet/Vault', async () => {
+    await showWithTheme(<WalletsAdd />);
+    expect(screen.getByText(loc.wallets.add_title)).toBeTruthy();
+    expect(screen.getByTestId('ImportWallet')).toBeTruthy();
+    press(labels.add);
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('MultiVault');
+  });
+
+  it('groups the cards under their wallet, queries only payment addresses and opens the exact vault', async () => {
+    const first = account('First');
+    const second = account('Second', 'pq');
+    second.multiVaults = [shared, treasury];
+    mockStorage.wallets = [first, second];
+    mockIndexed.mockResolvedValue([
+      { address: group.pay.address, amount: 125000000n },
+      { address: group.pay.address, amount: 75000000n },
+    ]);
+    await showWithTheme(<HomeWalletsPanel {...drawer} />);
+    expect(screen.queryByTestId('Vaults-' + first.getID())).toBeNull();
+    const vaults = within(screen.getByTestId('Vaults-' + second.getID()));
+    const card = vaults.getByTestId('VaultCard-' + group.id);
+    expect(within(card).getByText('&TEAM')).toBeTruthy();
+    expect(within(card).getByText('Treasury')).toBeTruthy();
+    expect(within(card).getByText('2/3')).toBeTruthy();
+    expect(within(card).getByText('2 XNA')).toBeTruthy();
+    expect(vaults.getByText('ALICE! · BOB! · CARL!')).toBeTruthy();
+    expect(vaults.getByText('3/3')).toBeTruthy();
+    expect(vaults.getByText('0 XNA')).toBeTruthy();
+    expect(mockIndexed).toHaveBeenCalledTimes(1);
+    expect(mockIndexed).toHaveBeenCalledWith([external.pay.address, group.pay.address]);
+    expect(second.getAddressesAsync).not.toHaveBeenCalled();
+    fireEvent.press(card);
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('AddWalletRoot', {
+      screen: 'MultiVault',
+      params: { walletID: second.getID(), vaultID: group.id },
+    });
+    expect(screen.getByText(loc.home.add_wallet)).toBeTruthy();
+    fireEvent.press(screen.getByTestId('HomePanelAddWallet'));
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('AddWalletRoot', { screen: 'AddWallet', params: { initialNetwork: 'testnet' } });
+    fireEvent.press(screen.getByTestId('HomePanelNetwork-mainnet'));
+    expect(screen.queryByTestId('VaultCard-' + group.id)).toBeNull();
+  });
+
+  it('opens the supplied wallet and descriptor directly, even if another wallet has the same descriptor', async () => {
+    const first = account('First');
+    const second = account('Second', 'pq');
+    first.multiVaults = [{ ...treasury, label: 'Other copy' }];
+    second.multiVaults = [shared, treasury];
+    mockStorage.wallets = [first, second];
+    mockRoute.params = { walletID: second.getID(), vaultID: group.id };
+    await showWithTheme(<MultiVault />);
+    expect(screen.getByText('Treasury')).toBeTruthy();
+    expect(screen.getByText(labels.verify)).toBeTruthy();
+    expect(screen.getByText(labels.watch)).toBeTruthy();
+    expect(screen.queryByText(labels.account)).toBeNull();
+    expect(screen.queryByText(labels.create)).toBeNull();
+    expect(screen.queryByText(labels.home)).toBeNull();
+    expect(first.getAddressesAsync).not.toHaveBeenCalled();
+    expect(second.getAddressesAsync).toHaveBeenCalled();
+    await act(async () => press(labels.watch));
+    expect(second.multiVaults[1].watchVotes).toBe(true);
+    expect(first.multiVaults[0].watchVotes).toBeUndefined();
+    fireEvent.press(screen.getByTestId('SettingsBackButton'));
+    expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes just this copy and returns to the side menu once the change is saved', async () => {
+    const wallet = account('First');
+    wallet.multiVaults = [shared, treasury];
+    mockStorage.wallets = [wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+    const dialog = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      await showWithTheme(<MultiVault />);
+      press(labels.remove);
+      const confirm = dialog.mock.calls[0][2]?.find(button => button.style === 'destructive');
+      await act(async () => {
+        confirm!.onPress!();
+      });
+      expect(wallet.multiVaults).toEqual([shared]);
+      expect(mockStorage.saveToDisk).toHaveBeenCalledTimes(1);
+      expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
+    } finally {
+      dialog.mockRestore();
+    }
+  });
+
+  it('does not open a different vault or the setup screen for a stale card', async () => {
+    const wallet = account('First');
+    wallet.multiVaults = [shared];
+    mockStorage.wallets = [wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+    await showWithTheme(<MultiVault />);
+    expect(screen.getByText(labels.vaultMissing)).toBeTruthy();
+    expect(screen.queryByText(labels.create)).toBeNull();
+    expect(wallet.getBackend).not.toHaveBeenCalled();
+  });
+
+  it('keeps hidden balances private, distinguishes unfinished issuance and tolerates a broken record', async () => {
+    const wallet = account('Private');
+    wallet.hideBalance = true;
+    wallet.multiVaults = [
+      { ...treasury, formation: { existing: false, txids: [], destinations } },
+      { ...shared, code: 'damaged' },
+      { ...treasury, formation: { existing: false, txids: [], destinations: ['bad', 'address', 'data'] } },
+      shared,
+    ];
+    await showWithTheme(<VaultCards wallet={wallet} active />);
+    expect(screen.getByText('•••• XNA')).toBeTruthy();
+    expect(screen.getByText(labels.pending)).toBeTruthy();
+    expect(screen.getByText(labels.vaultMissing)).toBeTruthy();
+    expect(wallet.getBackend).not.toHaveBeenCalled();
+  });
+
+  it('resumes issuance from a draft card without prompting for another wallet', async () => {
+    const wallet = account('Creator');
+    wallet.multiVaults = [{ ...treasury, formation: { existing: false, txids: [], destinations } }];
+    mockStorage.wallets = [account('Other'), wallet];
+    mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+    await showWithTheme(<MultiVault />);
+    expect(screen.getByText(labels.stages)).toBeTruthy();
+    expect(screen.queryByText(labels.create)).toBeNull();
+    expect(screen.queryByText(labels.account)).toBeNull();
+    expect(wallet.getBackend).not.toHaveBeenCalled();
+  });
+
+  it('shows pending and recoverable votes only on the card with alerts enabled', async () => {
+    const wallet = account('Voter');
+    wallet.multiVaults = [shared, { ...treasury, watchVotes: true }];
+    jest.spyOn(wallet, 'weOwnAddress').mockImplementation(address => address === 'mine');
+    const scan = jest.spyOn(ballots, 'scanBallots').mockResolvedValue({
+      height: 100,
+      pending: [{}],
+      votes: [
+        { back: 'mine', plan: { T: 100 } },
+        { back: 'other', plan: { T: 100 } },
+        { back: 'mine', plan: { T: 101 } },
+      ],
+    } as ballots.BallotInbox);
+    try {
+      await showWithTheme(<VaultCards wallet={wallet} active />);
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(scan.mock.calls[0][1].id).toBe(group.id);
+      expect(within(screen.getByTestId('VaultCard-' + group.id)).getByText(labels.alerts + ' · 2')).toBeTruthy();
+      expect(within(screen.getByTestId('VaultCard-' + external.id)).getByText('MultiVault')).toBeTruthy();
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  it('deduplicates payment addresses, refreshes on blocks and stops when the drawer closes', async () => {
+    const wallet = account('Refresh');
+    const unsubscribe = jest.fn();
+    const onChainTip = jest.fn((_cb: (height: number) => void) => unsubscribe);
+    jest.mocked(wallet.getBackend).mockReturnValue({ onChainTip } as unknown as ReturnType<typeof wallet.getBackend>);
+    const pay = group.pay.address;
+    mockIndexed.mockResolvedValueOnce([{ address: pay, amount: 100000000n }]);
+    const { result, rerender } = renderHook((enabled: boolean) => useVaultActivity(wallet, { enabled, addresses: [pay, pay] }), {
+      initialProps: false,
+    });
+    expect(wallet.getBackend).not.toHaveBeenCalled();
+    rerender(true);
+    await waitFor(() => expect(result.current.balances?.get(pay)).toBe(100000000n));
+    expect(mockIndexed).toHaveBeenCalledWith([pay]);
+    await act(async () => onChainTip.mock.calls[0][0](440));
+    expect(result.current.balances?.get(pay)).toBe(0n);
+    rerender(false);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    await act(async () => onChainTip.mock.calls[0][0](441));
+    expect(mockIndexed).toHaveBeenCalledTimes(2);
+    expect(wallet.getAddressesAsync).not.toHaveBeenCalled();
+  });
+
+  it('shows an unavailable balance instead of zero when the service fails', async () => {
+    const wallet = account('Offline');
+    wallet.multiVaults = [treasury];
+    mockIndexed.mockRejectedValueOnce(new Error('offline'));
+    await showWithTheme(<VaultCards wallet={wallet} active />);
+    expect(screen.getByText('— XNA')).toBeTruthy();
+    expect(screen.queryByText('0 XNA')).toBeNull();
+  });
+});
+
+describe('MultiVault coordination', () => {
+  const owners = ['ALICE!', 'BOB!'];
+  const v = createVault({ roles: owners, payments: 2 });
+  const dest = getAddressPair('xna-legacy-test', seed, 0, 3).external.address;
+  const action = { kind: 'payment', to: dest, amount: '100000000' } as const;
+  const proposal: Proposal = {
+    vault: v.id,
+    action,
+    points: [1, 2, 3].map(i => ({ vout: 0, txid: String(i).repeat(64) })),
+    txid: 'f'.repeat(64),
+    signatures: [null, null],
+  };
+  it('only watches enabled drawer alerts, refreshes them on a block and unsubscribes', async () => {
+    const wallet = account('Alert');
+    const backend = jest.fn();
+    const unsubscribe = jest.fn();
+    const onChainTip = jest.fn((_cb: (height: number) => void) => unsubscribe);
+    const stored = { label: 'Watch', code: v.code, proposals: [], watchVotes: false };
+    wallet.multiVaults = [stored];
+    jest
+      .mocked(wallet.getBackend)
+      .mockReturnValue(Object.assign(backend, { onChainTip }) as unknown as ReturnType<typeof wallet.getBackend>);
+    const { rerender, result, unmount } = renderHook((enabled: boolean) => useVaultActivity(wallet, { enabled }), { initialProps: true });
+    expect(onChainTip).not.toHaveBeenCalled();
+    mockHeight.mockResolvedValueOnce(432);
+    wallet.multiVaults = [{ ...stored, watchVotes: true }];
+    rerender(true);
+    await waitFor(() => expect(result.current.results.get(v.code)?.height).toBe(432));
+    mockHeight.mockResolvedValueOnce(433);
+    await act(async () => onChainTip.mock.calls[0][0](433));
+    expect(result.current.results.get(v.code)?.height).toBe(433);
+    rerender(false);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+  it('keeps joint signing as the default and explicitly selects a public expiry', async () => {
+    const accept = jest.fn();
+    const snapshot = { roles: [], unavailable: [], assets: {}, funds: 200000000n, rootMatches: true };
+    await showWithTheme(<Editor run={fn => fn()} v={v} kind="payment" state={snapshot} accept={accept} />);
+    change(labels.to, dest);
+    change(labels.amount + ' · XNA', '1');
+    press(labels.review);
+    expect(accept).toHaveBeenLastCalledWith(action, owners, undefined);
+    press(labels.onChain);
+    expect(screen.getByText(labels.publicWarning)).toBeTruthy();
+    change(labels.voteBlocks, '1500');
+    press(labels.review);
+    expect(accept).toHaveBeenCalledTimes(1);
+    change(labels.voteBlocks, '72');
+    press(labels.review);
+    expect(accept).toHaveBeenLastCalledWith(action, owners, 72);
+  });
+  it('only links a group served by the verified pool at the wallet chat address', async () => {
+    const save = jest.fn();
+    const record = { label: 'Test', code: v.code, proposals: [] };
+    await showWithTheme(<VaultChat v={v} wallet={account('Alice')} record={record} run={fn => fn()} save={save} open={jest.fn()} />);
+    press(labels.linkChat);
+    expect(screen.queryByText('&OTHER')).toBeNull();
+    expect(screen.queryByText('&TEAMX')).toBeNull();
+    expect(screen.queryByText('&TEAM!')).toBeNull();
+    await act(async () => press('&TEAM/VAULT'));
+    expect(save).toHaveBeenCalledWith({ ...record, chatToken: '&TEAM/VAULT' });
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+  it('shows received messages for review without automatically saving, signing or broadcasting', async () => {
+    const open = jest.fn();
+    const save = jest.fn();
+    const record = { label: 'Test', code: v.code, proposals: [], chatToken: '&TEAM/VAULT' };
+    mockChatMessages.push(...chatParts(v, proposal, 512).map(message => ({ message, sender: dest })));
+    await showWithTheme(<VaultChat v={v} wallet={account('Bob')} record={record} run={fn => fn()} save={save} open={open} />);
+    expect(mockSetPolling).toHaveBeenCalledWith(true);
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => fireEvent.press(screen.getByText(/fffffffff/)));
+    expect(open).toHaveBeenCalledWith(proposal);
+    expect(save).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 });

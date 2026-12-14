@@ -29,11 +29,12 @@ software wallets in one group. For PQ roles, use testnet addresses starting with
 the same when an owner moves to a PQ address. You can try the whole flow with
 several testnet wallets on one phone.
 
-1. Tap **MultiVault** on an HD, ECDSA or PQ testnet wallet. That wallet holds your
-   descriptors and proposals and funds new issuances. **Add wallet → Testnet →
-   MultiVault** asks which wallet to use when several qualify. The wallet card
+1. Open the wallet side menu and choose **Add Wallet/Vault → Add MultiVault**.
+   If several testnet wallets qualify, choose the HD, ECDSA or PQ wallet that
+   will store the descriptor and proposals and fund any new issuances. Its card
    shows XNA and assets. Tap a root owner to reuse it or a numbered role under
-   **Find vaults from my assets** to check its published group.
+   **Find vaults from my assets** to check its published group. You can also
+   import a shared descriptor here.
 2. Choose **Create MultiVault → Common root → DePIN root**. Use an unused name and
    three different testnet addresses. Try two approvals for payments and three for
    administration. The creator needs 40 testnet XNA for the four burns, plus fees.
@@ -53,6 +54,56 @@ several testnet wallets on one phone.
    the final broadcast. Wait for confirmation before reusing those roles.
    PQ signatures increase the fee and the number of QR frames. For large
    proposals, share the exported text file.
+
+In the side menu, select **Testnet** and tap the vault card below its wallet to
+resume issuance or open the vault's controls. The card shows the root or external
+assets, the payment quorum and the confirmed XNA at the payment address. The
+drawer checks this address with Wallet Services when balances are visible. A
+dash means the balance could not be loaded. A separate administration reserve
+appears in the vault details. Shared funds stay outside the personal wallet total.
+
+### How do the other signers find a proposal?
+
+Everyone needs the same vault descriptor. When creating a proposal, select the
+exact roles that will approve it. Choose how to collect those approvals.
+
+**Sign together** keeps the transaction off chain until the final broadcast.
+You can still use a QR code or text file. To use DePIN, each participant must
+register their chat identity and hold the same group token at their DePIN chat
+address. Use the same testnet DePIN pool and choose **Link a DePIN group** in
+the vault on each device. A vault owner token alone does not grant chat access.
+A PQ identity requires a PQ pool.
+
+Save the proposal, review the group name and send it. Open the linked vault to
+receive messages. Tap a message to check the transaction against your own node,
+merge verified signatures and save the result. Sign and send the updated proposal
+back to the group. Large signatures travel in several encrypted messages. A partial
+delivery can be retried. Every eligible group recipient can read the proposal,
+including members without voting rights. Anyone who receives enough signatures
+can broadcast it. Hiding a message or unlinking a group does not revoke a signature.
+
+**Public blockchain vote** uses P2AH v1 vote locks. Set the expiry in blocks
+and use a wallet holding a selected role. Publish a proposal by returning your
+owner to yourself with a NIP-048 message, or vote directly. Both methods publish
+the complete proposal on testnet and replace your owner outpoint. Existing
+signatures that spend that outpoint become invalid. Each participant needs their
+own XNA for network fees.
+
+Open the vault after confirmation. The wallet checks current owner outputs and
+uses `getchannelmessages` for announcement history when the node has
+`-channelmessageindex` enabled. The current announcement and locked votes remain
+discoverable without that index. Enable vote alerts in a vault to see its count
+on its card while the side menu is open. The count includes expired
+votes you can recover. These checks disclose the queried roles to Wallet Services.
+
+Check the destination, amount, fee, proposal ID, expiry and return addresses.
+Voting locks your owner until execution or expiry. **You cannot retract a public
+vote.** When every selected role has voted, execute the transaction before the
+deadline. The vault pays the execution fee and each owner goes back to its holder.
+If the inputs change or execution fails, keep the original descriptor. After
+expiry, open that vault and choose **Return owner** for each unused vote.
+Recovery requires a separate transaction and personal XNA. The owner does not
+return automatically.
 
 **Independent owners** such as `ALICE!`, `BOB!` and `CARL!` skip issuance and shared
 administration. Share the descriptor directly. Recovery words alone cannot reconstruct

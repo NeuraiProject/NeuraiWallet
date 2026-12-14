@@ -72,7 +72,7 @@ const WalletsAdd: React.FC = () => {
 
   const [label, setLabel] = useState('');
   const [walletKind, setWalletKind] = useState<WalletKind>('legacy');
-  // Only an explicit testnet flow (MultiVault) overrides the mainnet default.
+  // Keep the network selected in the wallet panel when provided.
   const route = useRoute<RouteProp<AddWalletStackParamList, 'AddWallet'>>();
   const [network, setNetwork] = useState<NeuraiNetwork>(route.params?.initialNetwork ?? 'mainnet');
   const [isLoading, setIsLoading] = useState(false);
@@ -177,22 +177,20 @@ const WalletsAdd: React.FC = () => {
             <SettingsSectionLabel>{loc.wallets.add_other}</SettingsSectionLabel>
             <SettingsCard>
               <SettingsRow
+                icon="groups"
+                title={loc.multivault.add}
+                subtitle={loc.multivault.subtitle}
+                onPress={() => navigate('MultiVault')}
+                testID="AddMultiVault"
+              />
+              <SettingsRow
                 icon="download"
                 title={loc.wallets.add_import_wallet}
                 subtitle={loc.wallets.add_import_explain}
                 onPress={() => navigate('ImportNeurai')}
+                divider
                 testID="ImportWallet"
               />
-              {network === 'testnet' && (
-                <SettingsRow
-                  icon="groups"
-                  title="MultiVault"
-                  subtitle={loc.multivault.subtitle}
-                  onPress={() => navigate('MultiVault')}
-                  divider
-                  testID="AddMultiVault"
-                />
-              )}
               <SettingsRow
                 icon={walletKindIconOf('hardware')}
                 title={loc.wallets.add_neurai_hardware}

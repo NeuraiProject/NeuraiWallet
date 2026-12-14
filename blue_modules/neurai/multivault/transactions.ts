@@ -58,14 +58,14 @@ const unsigned = (inputs: Coin[], outputs: SerializedTxOutput[]) =>
 // The unsigned transaction already includes the 41-byte base of each input.
 // Keep the original HD/ECDSA allowance so older proposals reconstruct identically.
 const signatureVbytes = (coin: Coin) => (decodeAddress(coin.address).type === 'pq' ? VBYTES.pqInputVbytes - 41 : 112);
-export function build(inputs: Coin[], outputs: SerializedTxOutput[], change: string, script?: string, sharedCount = 0) {
+export function build(inputs: Coin[], outputs: SerializedTxOutput[], change: string, script?: string, sharedCount = 0, voteLocks = false) {
   distinct(inputs);
   const funds = inputs.reduce((sum, c) => sum + (c.asset === 'XNA' ? c.amount : 0n), 0n);
   const spent = outputs.reduce((sum, o) => sum + o.valueSats, 0n);
   const dummy = createXnaOutput(change, 1n);
   const bytes =
     unsigned(inputs, [dummy, ...outputs]).length / 2 +
-    inputs.slice(sharedCount).reduce((size, coin) => size + signatureVbytes(coin), 0) +
+    inputs.slice(sharedCount).reduce((size, coin) => size + (voteLocks ? 112 : signatureVbytes(coin)), 0) +
     sharedCount * Math.ceil(((script?.length ?? 0) / 2 + 16) / 4) +
     12;
   const fee = (BigInt(bytes) * rate + 999n) / 1000n;
@@ -77,7 +77,7 @@ export function build(inputs: Coin[], outputs: SerializedTxOutput[], change: str
     unsignedTx,
     inputs: inputs.map(({ previousTx }, i) => (i < sharedCount ? { previousTx, witnessScript: script } : { previousTx, sighashType: 1 })),
   });
-  return { psbt, txid: computeTxid(unsignedTx), fee: withChange ? fee : funds - spent, change: withChange ? rest : 0n, inputs };
+  return { psbt, unsignedTx, txid: computeTxid(unsignedTx), fee: withChange ? fee : funds - spent, change: withChange ? rest : 0n, inputs };
 }
 
 export async function fund(
@@ -89,6 +89,7 @@ export async function fund(
   sharedScript?: string,
   roles: Coin[] = [],
   futureIssues: string[] = [],
+  voteLocks = false,
 ) {
   const rows = await chain.indexed(addresses);
   const spend = sumSats(outputs.map(o => o.valueSats));
@@ -106,7 +107,7 @@ export async function fund(
     total += coin.amount;
     if (total <= spend) continue;
     const own = [...cash, ...others];
-    const result = build([...own, ...roles], outputs, change, sharedScript, sharedScript ? own.length : 0);
+    const result = build([...own, ...roles], outputs, change, sharedScript, sharedScript ? own.length : 0, voteLocks);
     if (result) {
       check(balance >= spend + result.fee + reserve, 'Insufficient funds for all issues');
       return result;

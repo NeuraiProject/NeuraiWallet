@@ -4,6 +4,7 @@ import type { TWallet } from '../../../class/wallets/types';
 import { amountFromInput, xnaToSats, satsToXna } from '../../../blue_modules/neurai/amounts';
 import { parseVault, type Vault } from '../../../blue_modules/neurai/multivault/policy';
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
+import { MAX_VOTE_BLOCKS, MIN_VOTE_BLOCKS } from '../../../blue_modules/neurai/multivault/ballots';
 import type { Snapshot, VaultRecord } from '../../../blue_modules/neurai/multivault/records';
 import {
   type Action,
@@ -44,7 +45,7 @@ export function Editor({
   v: Vault;
   state: Snapshot;
   run: Run;
-  accept: (a: Action, roles: string[]) => Promise<void>;
+  accept: (a: Action, roles: string[], blocks?: number) => Promise<void>;
   kind: Action['kind'];
   next?: Vault;
 }) {
@@ -55,13 +56,16 @@ export function Editor({
   const [amount, setAmount] = useState('');
   const [name, setName] = useState('');
   const assets = Object.keys(state.assets).filter(x => !x.endsWith('!') && !x.startsWith('&'));
+  const [publicMode, setPublicMode] = useState(false);
+  const [blocks, setBlocks] = useState('144');
   function submit() {
-    if (kind === 'migrate') return accept({ kind, next: next!.code }, selected);
-    if (kind === 'issue') return accept({ kind, to: dest, name: v.root + '/' + name }, selected);
+    const submitAction = (a: Action) => accept(a, selected, publicMode ? Number(blocks) : undefined);
+    if (kind === 'migrate') return submitAction({ kind, next: next!.code });
+    if (kind === 'issue') return submitAction({ kind, to: dest, name: v.root + '/' + name });
     const raw = xnaToSats(amountFromInput(amount.replace(',', '.'))).toString();
-    if (kind === 'reserve') return accept({ kind, amount: raw, to: v.pay.address }, selected);
-    if (kind === 'asset') return accept({ kind, name, amount: raw, to: dest }, selected);
-    return accept({ kind, to: dest, amount: raw }, selected);
+    if (kind === 'reserve') return submitAction({ kind, amount: raw, to: v.pay.address });
+    if (kind === 'asset') return submitAction({ kind, name, amount: raw, to: dest });
+    return submitAction({ kind, to: dest, amount: raw });
   }
   return (
     <>
@@ -129,10 +133,24 @@ export function Editor({
             />
           ),
         )}
+        <Title>{loc.multivault.coordination}</Title>
+        <Option title={loc.multivault.direct} on={!publicMode} select={() => setPublicMode(false)} />
+        <Option title={loc.multivault.onChain} on={publicMode} select={() => setPublicMode(true)} />
+        {publicMode && (
+          <>
+            <Info warn>{loc.multivault.publicWarning}</Info>
+            <Field title={loc.multivault.voteBlocks} value={blocks} set={x => setBlocks(x.replace(/[^0-9]/g, '').slice(0, 4))} amount />
+          </>
+        )}
         <Btn
           title={loc.multivault.review}
           primary
-          disabled={selected.length !== rule.required || selected.some(r => state.unavailable.includes(r)) || (kind === 'asset' && !name)}
+          disabled={
+            (publicMode && (Number(blocks) < MIN_VOTE_BLOCKS || Number(blocks) > MAX_VOTE_BLOCKS)) ||
+            selected.length !== rule.required ||
+            selected.some(r => state.unavailable.includes(r)) ||
+            (kind === 'asset' && !name)
+          }
           onPress={() => run(submit)}
         />
       </Block>
@@ -145,52 +163,21 @@ export async function makeProposal(wallet: TWallet, v: Vault, a: Action, roles: 
   return propose(chain, v, a, roles);
 }
 
-export function ReviewPanel({
+export function ActionSummary({
   v,
+  a,
   review,
-  record,
-  wallet,
-  run,
-  keep,
-  done,
-  signers,
+  id,
+  onChain = false,
 }: {
   v: Vault;
-  review: Review;
-  record: VaultRecord;
-  wallet: TWallet;
-  run: Run;
-  keep: (p: Proposal) => Promise<void>;
-  done: (p: Proposal, txid: string) => Promise<void>;
-  signers: TWallet[];
+  a: Action;
+  id: string;
+  onChain?: boolean;
+  review: Pick<Review, 'assetInput' | 'burn' | 'nextHolders' | 'fee' | 'change' | 'rule'>;
 }) {
-  const { p, participants, fee, rule, change } = review;
-  const a = p.action;
-  const saved = record.proposals.some(prev => encodeProposal(prev) === encodeProposal(p));
-  const count = p.signatures.filter(Boolean).length;
-  const [share, setShare] = useState(false);
-  const [agree, setAgree] = useState(false);
-  const { requireUnlock } = useConnectApprovalGate();
-  const [chosen, select] = useState(wallet.getID());
-  const [choosing, setChoosing] = useState(false);
-  const signer = signers.find(w => w.getID() === chosen);
-  const complete = count === participants.length;
+  const { rule, fee, change } = review;
   const next = a.kind === 'migrate' ? parseVault(a.next) : undefined;
-  const mine = participants.filter((c, i) => !p.signatures[i] && signer?.weOwnAddress(c.address));
-  const sign = async () => {
-    if (!signer || !mine.length || !agree || !(await requireUnlock())) return;
-    const chain = await connectVault(wallet.getBackend());
-    if (signer !== wallet) await connectVault(signer.getBackend());
-    const signed = await signProposal(chain, v, p, signer, review.nextHolders);
-    await keep(signed);
-    setAgree(false);
-  };
-  const send = async () => {
-    if (!complete || !agree || !(await requireUnlock())) return;
-    const chain = await connectVault(wallet.getBackend());
-    const tx = await finalizeProposal(chain, v, p, review.nextHolders);
-    await done(p, await chain.publish(tx.hex));
-  };
   return (
     <>
       <Block>
@@ -237,9 +224,9 @@ export function ReviewPanel({
         <Info emphasis>
           {loc.multivault.spent} · {money(fee + review.burn + (a.kind === 'payment' || a.kind === 'reserve' ? BigInt(a.amount) : 0n))}
         </Info>
-        <Info>{loc.multivault.personal} · 0 XNA</Info>
+        {!onChain && <Info>{loc.multivault.personal} · 0 XNA</Info>}
         <Info>
-          {loc.multivault.proposalId} · {p.txid}
+          {loc.multivault.proposalId} · {id}
         </Info>
       </Block>
       {next && (
@@ -257,6 +244,58 @@ export function ReviewPanel({
           </Block>
         </>
       )}
+    </>
+  );
+}
+
+export function ReviewPanel({
+  v,
+  review,
+  record,
+  wallet,
+  run,
+  keep,
+  done,
+  signers,
+}: {
+  v: Vault;
+  review: Review;
+  record: VaultRecord;
+  wallet: TWallet;
+  run: Run;
+  keep: (p: Proposal) => Promise<void>;
+  done: (p: Proposal, txid: string) => Promise<void>;
+  signers: TWallet[];
+}) {
+  const { p, participants } = review;
+  const a = p.action;
+  const saved = record.proposals.some(prev => encodeProposal(prev) === encodeProposal(p));
+  const count = p.signatures.filter(Boolean).length;
+  const [share, setShare] = useState(false);
+  const [agree, setAgree] = useState(false);
+  const { requireUnlock } = useConnectApprovalGate();
+  const [chosen, select] = useState(wallet.getID());
+  const [choosing, setChoosing] = useState(false);
+  const signer = signers.find(w => w.getID() === chosen);
+  const complete = count === participants.length;
+  const mine = participants.filter((c, i) => !p.signatures[i] && signer?.weOwnAddress(c.address));
+  const sign = async () => {
+    if (!signer || !mine.length || !agree || !(await requireUnlock())) return;
+    const chain = await connectVault(wallet.getBackend());
+    if (signer !== wallet) await connectVault(signer.getBackend());
+    const signed = await signProposal(chain, v, p, signer, review.nextHolders);
+    await keep(signed);
+    setAgree(false);
+  };
+  const send = async () => {
+    if (!complete || !agree || !(await requireUnlock())) return;
+    const chain = await connectVault(wallet.getBackend());
+    const tx = await finalizeProposal(chain, v, p, review.nextHolders);
+    await done(p, await chain.publish(tx.hex));
+  };
+  return (
+    <>
+      <ActionSummary v={v} a={a} review={review} id={p.txid} />
       <Block>
         <Title>
           {loc.multivault.signatures} · {ratio(count, participants.length)}

@@ -1,6 +1,6 @@
-import type { Formation } from './transactions';
+import { remaining, type Formation } from './transactions';
 import type { Proposal } from './proposals';
-import { parseVault, check, groupRoles, roleRoot, type Vault } from './policy';
+import { parseVault, check, roleRoot, type Vault } from './policy';
 import { type VaultChain, type Coin } from './chain';
 import { sumSats } from '../amounts';
 
@@ -9,6 +9,9 @@ export interface VaultRecord {
   code: string;
   formation?: Formation;
   proposals: Proposal[];
+  watchVotes?: boolean;
+  chatToken?: string;
+  dismissedChat?: string[];
   lastTx?: string;
 }
 export interface Snapshot {
@@ -57,9 +60,31 @@ export async function discoverGroups(chain: VaultChain, addresses: string[], rol
   }
   return results;
 }
-export function checkRecord(v: Vault, record: VaultRecord) {
-  check(parseVault(record.code).id === v.id, 'Unexpected descriptor');
-  if (record.formation) {
-    check(v.root && groupRoles(v.root, v.pay.roles.length).length === record.formation.destinations.length, 'Invalid group');
+export function parseRecord(record: VaultRecord): Vault {
+  const v = parseVault(record.code);
+  check(typeof record.label === 'string' && Array.isArray(record.proposals), 'Invalid vault record');
+  // Formation renders the remaining steps as soon as its card is opened.
+  if (record.formation) remaining(v, record.formation);
+  return v;
+}
+
+// One unreadable descriptor must not block access to the rest of the wallet.
+export function savedVaults(records: VaultRecord[]) {
+  return records.flatMap(record => {
+    try {
+      return [{ record, vault: parseRecord(record) }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+// The drawer displays payment balances only. A separate admin reserve belongs
+// in the detailed snapshot, and two policies may share a payment address.
+export async function paymentBalances(chain: VaultChain, addresses: string[]) {
+  const balances = new Map(addresses.map(address => [address, 0n]));
+  for (const coin of await chain.indexed([...balances.keys()])) {
+    balances.set(coin.address, balances.get(coin.address)! + coin.amount);
   }
+  return balances;
 }

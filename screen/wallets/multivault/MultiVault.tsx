@@ -11,31 +11,39 @@ import { isReportedSaveError } from '../../../class/storage-errors';
 import type { TWallet } from '../../../class/wallets/types';
 import { parseVault, check, type Vault } from '../../../blue_modules/neurai/multivault/policy';
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
-import { checkRecord, discoverGroups, type VaultRecord } from '../../../blue_modules/neurai/multivault/records';
+import { parseRecord, savedVaults, discoverGroups, type VaultRecord } from '../../../blue_modules/neurai/multivault/records';
 import { SettingsScreenHeader, useSettingsPalette } from '../../../components/settings/SettingsUI';
-import { Block, Btn, Info, Title, Summary, Field, ImportCode, Busy, ratio, short, VaultScroll, errorText, type Run } from './UI';
+import { Block, Btn, Info, Title, Summary, Field, ImportCode, Busy, short, VaultScroll, errorText, type Run } from './UI';
 import { Setup } from './Setup';
 import { WalletCard } from './WalletCard';
 import { VaultView } from './VaultView';
 import loc from '../../../loc';
 
-function WalletVaults({ wallet, signers }: { wallet: TWallet; signers: TWallet[] }) {
+function WalletVaults({ wallet, signers, vaultID }: { wallet: TWallet; signers: TWallet[]; vaultID?: string }) {
   const { saveToDisk } = useStorage();
   const nav = useExtendedNavigation<NativeStackNavigationProp<AddWalletStackParamList>>();
   const p = useSettingsPalette();
   const insets = useSafeAreaInsets();
-  const [screen, setScreen] = useState<'list' | 'create' | 'import' | 'search' | 'open'>('list');
+  const direct = vaultID !== undefined;
+  const [screen, setScreen] = useState<'add' | 'create' | 'import' | 'search' | 'open'>(direct ? 'open' : 'add');
   const [candidate, setCandidate] = useState<Vault>();
   const [groups, setGroups] = useState<Vault[]>();
   const [root, setRoot] = useState('');
-  const [code, setCode] = useState('');
+  const [code, setCode] = useState(() =>
+    direct ? savedVaults(wallet.multiVaults ?? []).find(entry => entry.vault.id === vaultID)?.record.code : undefined,
+  );
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const focused = useIsFocused();
   const { scrollRef, bottomInset, onLayout, onScroll } = useScrollAboveKeyboard(focused && Platform.OS === 'android');
   const records = wallet.multiVaults ?? [];
-  const selected = records.find(r => r.code === code);
+  const selected = code ? records.find(r => r?.code === code) : undefined;
   usePreventRemove(busy, () => undefined);
+  // A direct entry has no parent list inside this stack. After forgetting a
+  // vault, wait for the save to finish before dismissing the modal.
+  useEffect(() => {
+    if (direct && code && !selected && !busy) nav.goBack();
+  }, [direct, code, selected, busy, nav]);
   useEffect(() => {
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [screen, candidate, code, scrollRef]);
@@ -54,13 +62,12 @@ function WalletVaults({ wallet, signers }: { wallet: TWallet; signers: TWallet[]
     }
   };
   const home = () => {
-    setCode('');
+    setCode(undefined);
     setCandidate(undefined);
     setGroups(undefined);
-    setScreen('list');
+    setScreen('add');
   };
   const open = (record: VaultRecord) => {
-    checkRecord(parseVault(record.code), record);
     setCode(record.code);
     setCandidate(undefined);
     setScreen('open');
@@ -77,13 +84,13 @@ function WalletVaults({ wallet, signers }: { wallet: TWallet; signers: TWallet[]
     }
   }
   const add = async (record: VaultRecord) => {
-    const prev = records.find(r => r.code === record.code);
+    const prev = records.find(r => r?.code === record.code);
     if (prev) {
+      parseRecord(prev);
       open(prev);
       return;
     }
-    const v = parseVault(record.code);
-    checkRecord(v, record);
+    const v = parseRecord(record);
     if (record.formation) {
       const chain = await connectVault(wallet.getBackend());
       await wallet.getAddressesAsync();
@@ -91,20 +98,20 @@ function WalletVaults({ wallet, signers }: { wallet: TWallet; signers: TWallet[]
         const coin = await chain.holder(v.root + '!');
         check(wallet.weOwnAddress(coin.address), loc.multivault.noRoot);
       } else await chain.available(v.root!);
-      check(!records.some(r => r.formation && parseVault(r.code).root === v.root), loc.multivault.duplicateDraft);
+      check(!records.some(r => r?.formation && parseVault(r.code).root === v.root), loc.multivault.duplicateDraft);
     }
     await persist([...records, record]);
     open(record);
   };
   const save = async (record: VaultRecord, extra?: VaultRecord) => {
     check(selected && record.code === selected.code, loc.multivault.mismatch);
-    const list = records.map(r => (r.code === record.code ? record : r));
+    const list = records.map(r => (r?.code === record.code ? record : r));
     if (extra && !list.some(r => r.code === extra.code)) list.push(extra);
     await persist(list);
   };
   const remove = async () => {
-    await persist(records.filter(r => r.code !== code));
-    home();
+    await persist(records.filter(r => r?.code !== code));
+    if (!direct) home();
   };
   const search = async (role?: string) => {
     setGroups(undefined);
@@ -159,31 +166,13 @@ function WalletVaults({ wallet, signers }: { wallet: TWallet; signers: TWallet[]
           </Block>
         </>
       );
-    if (screen === 'open' && selected) return <VaultView key={code} {...{ record: selected, wallet, run, save, remove, signers }} />;
+    if (screen === 'open') {
+      if (!selected) return <Info warn>{loc.multivault.vaultMissing}</Info>;
+      return <VaultView key={code} {...{ record: selected, wallet, run, save, remove, signers }} />;
+    }
     return (
       <>
         <WalletCard wallet={wallet} />
-        {records.length > 0 && (
-          <Block>
-            <Title>{loc.multivault.vaults}</Title>
-            {records.map(r => {
-              const v = parseVault(r.code);
-              return (
-                <Btn
-                  key={v.id}
-                  title={
-                    r.label +
-                    ' · ' +
-                    ratio(v.pay.required, v.pay.roles.length) +
-                    ' · ' +
-                    (r.formation ? loc.multivault.pending : short(v.pay.address))
-                  }
-                  onPress={() => run(async () => open(r))}
-                />
-              );
-            })}
-          </Block>
-        )}
         <Block>
           <Btn id="MultiVaultCreate" title={loc.multivault.create} onPress={() => setScreen('create')} primary />
           <Btn title={loc.multivault.discover} onPress={() => setScreen('search')} />
@@ -198,7 +187,7 @@ function WalletVaults({ wallet, signers }: { wallet: TWallet; signers: TWallet[]
         title="MultiVault · Testnet"
         onBack={() => {
           if (!busy) {
-            if (screen === 'list') nav.goBack();
+            if (direct || screen === 'add') nav.goBack();
             else home();
           }
         }}
@@ -220,7 +209,7 @@ function WalletVaults({ wallet, signers }: { wallet: TWallet; signers: TWallet[]
           </Info>
         )}
         <VaultScroll.Provider value={scrollRef}>{content()}</VaultScroll.Provider>
-        {screen !== 'list' && <Btn title={loc.multivault.home} onPress={home} />}
+        {!direct && screen !== 'add' && <Btn title={loc.multivault.home} onPress={home} />}
       </ScrollView>
       {busy && <Busy />}
     </View>
@@ -236,17 +225,17 @@ export default function MultiVault() {
   const signers = wallets.filter(w => w.canUseMultiVault());
   // Only the generic Add wallet entry has no origin. Never substitute a
   // different wallet when a requested wallet disappears or cannot sign.
-  const source = route.params?.walletID;
+  const { walletID: source, vaultID } = route.params ?? {};
   const [onlyWallet] = useState(() => (signers.length === 1 ? signers[0].getID() : undefined));
-  const id = source ?? onlyWallet;
+  const id = vaultID === undefined ? (source ?? onlyWallet) : source;
   const wallet = signers.find(w => w.getID() === id);
-  if (wallet) return <WalletVaults key={wallet.getID()} wallet={wallet} signers={signers} />;
+  if (wallet) return <WalletVaults key={wallet.getID() + ':' + (vaultID ?? 'add')} wallet={wallet} signers={signers} vaultID={vaultID} />;
   return (
     <View style={[styles.root, { backgroundColor: p.ground }]}>
       <SettingsScreenHeader title="MultiVault · Testnet" onBack={() => nav.goBack()} />
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 30 + insets.bottom }]}>
         <Block>
-          {id !== undefined ? (
+          {id !== undefined || vaultID !== undefined ? (
             <Info warn>{loc.multivault.originMissing}</Info>
           ) : signers.length ? (
             <>

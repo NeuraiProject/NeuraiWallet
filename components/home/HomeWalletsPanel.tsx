@@ -13,6 +13,7 @@ import { useHomeWallet } from '../../hooks/useHomeWallet';
 import loc, { formatBalance, formatBalanceWithoutSuffix } from '../../loc';
 import { XnaUnit } from '../../models/xnaUnits';
 import Icon from '../Icon';
+import VaultCards from './VaultCards';
 import { HOME_MAX_DECIMALS, useHomePalette, walletKindIcon, walletKindLabel } from './homeTheme';
 
 const NEURAI_LOGO = require('../../img/addWallet/neurai.png');
@@ -61,7 +62,8 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
   };
   const addWallet = () => {
     navigation.closeDrawer();
-    navigate('AddWalletRoot');
+    if (view === 'testnet') navigate('AddWalletRoot', { screen: 'AddWallet', params: { initialNetwork: view } });
+    else navigate('AddWalletRoot');
   };
   const manageWallets = () => {
     navigation.closeDrawer();
@@ -134,37 +136,39 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
           // Short (9,499 · 15.3k · 12.3M), on the second line: the name keeps the whole first line.
           const balance = w.hideBalance ? '••••' : formatCompactXna(w.getBalance() ?? 0n);
           return (
-            <Pressable
-              key={w.getID()}
-              onPress={() => pick(w)}
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              accessibilityLabel={String(loc.formatString(loc.home.open_wallet, { name: w.getLabel() }))}
-              testID={`HomePanelWallet-${w.getLabel()}`}
-              style={({ pressed }) => [
-                styles.walletCard,
-                { backgroundColor: selected ? p.selectedBg : p.ground, borderColor: selected ? p.accent : p.ground },
-                pressed && styles.pressed,
-              ]}
-            >
-              <View style={[styles.walletIcon, { backgroundColor: selected ? p.accent : p.card }]}>
-                <Icon name={walletKindIcon(w)} type="material" size={20} color={selected ? p.onAccent : p.ink} />
-              </View>
-              <View style={styles.walletTexts}>
-                <Text style={[styles.walletName, { color: p.ink }]} numberOfLines={1}>
-                  {w.getLabel()}
-                </Text>
-                <View style={styles.walletLine}>
-                  <Text style={[styles.walletKind, { color: p.muted }]} numberOfLines={1}>
-                    {walletKindLabel(w)}
-                  </Text>
-                  <Text style={[styles.walletAmount, { color: p.ink }]} numberOfLines={1} testID={`HomePanelBalance-${w.getLabel()}`}>
-                    {balance}
-                    <Text style={[styles.walletUnit, { color: p.muted }]}> XNA</Text>
-                  </Text>
+            <React.Fragment key={w.getID()}>
+              <Pressable
+                onPress={() => pick(w)}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                accessibilityLabel={String(loc.formatString(loc.home.open_wallet, { name: w.getLabel() }))}
+                testID={`HomePanelWallet-${w.getLabel()}`}
+                style={({ pressed }) => [
+                  styles.walletCard,
+                  { backgroundColor: selected ? p.selectedBg : p.ground, borderColor: selected ? p.accent : p.ground },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={[styles.walletIcon, { backgroundColor: selected ? p.accent : p.card }]}>
+                  <Icon name={walletKindIcon(w)} type="material" size={20} color={selected ? p.onAccent : p.ink} />
                 </View>
-              </View>
-            </Pressable>
+                <View style={styles.walletTexts}>
+                  <Text style={[styles.walletName, { color: p.ink }]} numberOfLines={1}>
+                    {w.getLabel()}
+                  </Text>
+                  <View style={styles.walletLine}>
+                    <Text style={[styles.walletKind, { color: p.muted }]} numberOfLines={1}>
+                      {walletKindLabel(w)}
+                    </Text>
+                    <Text style={[styles.walletAmount, { color: p.ink }]} numberOfLines={1} testID={`HomePanelBalance-${w.getLabel()}`}>
+                      {balance}
+                      <Text style={[styles.walletUnit, { color: p.muted }]}> XNA</Text>
+                    </Text>
+                  </View>
+                </View>
+              </Pressable>
+              <VaultCards wallet={w} active={drawerStatus === 'open'} />
+            </React.Fragment>
           );
         })}
       </ScrollView>

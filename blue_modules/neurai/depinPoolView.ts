@@ -18,6 +18,13 @@ export type VerifiedPoolPQ = DepinPoolInfoPQ & VerifiedPoolExtras;
 /** A verified pool of either mode; narrow with `pool.protocol` (6 or 7). */
 export type VerifiedPool = VerifiedPoolClassic | VerifiedPoolPQ;
 
+/** The node serves the root and its slash-delimited sections. */
+export function servesDepinToken(root: string | undefined, token: string) {
+  const prefix = root?.replace(/^&/, '').toUpperCase();
+  const name = token.replace(/^&/, '').toUpperCase();
+  return !!prefix && !name.endsWith('!') && (name === prefix || name.startsWith(prefix + '/'));
+}
+
 export function isPqPool(pool: VerifiedPool): pool is VerifiedPoolPQ {
   return pool.protocol === 7;
 }

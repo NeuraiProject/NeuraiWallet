@@ -27,6 +27,7 @@ import { isDepinChatSupportedNetwork, type DepinChatNetwork } from '../blue_modu
 import { getDepinRpcConfig, getDepinSuspension, getIncompatibleDepinServer } from '../blue_modules/neurai/depinRpcOverrides';
 import { isNeuraiWallet } from '../class/wallets/is-neurai-wallet';
 import { NeuraiHardwareWallet } from '../class/wallets/neurai-hardware-wallet';
+import { servesDepinToken } from '../blue_modules/neurai/depinPoolView';
 import { useDePINChat } from '../hooks/useDePINChat';
 import useDepinChatAssetSelection from '../hooks/useDepinChatAssetSelection';
 import useDepinChatIdentity from '../hooks/useDepinChatIdentity';
@@ -264,7 +265,7 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
       const src = activeTab === 'group' ? groupMessages : (privateConversations.get(activeTab)?.messages ?? []);
       const confirmed = src.map((m, i) => ({
         id: `${m.messageHash ?? m.sender}-${m.timestamp}-${i}`,
-        text: m.message,
+        text: m.message.replace(/^MV-D1:[a-f0-9]{64}:(\d{1,3}):(\d{1,3}):[ -~]+$/, loc.multivault.chatNotice + ' · $1/$2'),
         createdAt: new Date(m.timestamp * 1000),
         sender: m.sender,
         pending: false,
@@ -367,12 +368,9 @@ const DePINChat = forwardRef<DePINChatHandle, DePINChatProps>(
     }
 
     const assetNames = Object.keys(chatAssets);
-    // Access per token: the DePIN server serves exactly one token — open when
-    // this asset is the one it serves (and the pool is enabled), closed when
-    // not, unknown while the server hasn't answered yet.
-    const serverTokenNorm = serverInfo?.token ? serverInfo.token.replace(/^&/, '').toUpperCase() : null;
+    // Match the root and sections served by the verified pool.
     const tokenHasAccess = (name: string): boolean | null =>
-      serverInfo == null ? null : !!serverInfo.enabled && serverTokenNorm === name.replace(/^&/, '').toUpperCase();
+      serverInfo == null ? null : !!serverInfo.enabled && servesDepinToken(serverInfo.token, name);
     // Until both checks have answered, the remembered state stands in, so the
     // status doesn't flash "not ready" on every entry.
     const readyKnown = serverInfo != null && registered != null;

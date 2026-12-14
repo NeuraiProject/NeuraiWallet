@@ -110,7 +110,7 @@ export function parseProposal(v: Vault, text: string): Proposal {
   };
 }
 
-function outputs(v: Vault, a: Action, assets: Coin[], participants: Coin[]): SerializedTxOutput[] {
+export function outputs(v: Vault, a: Action, assets: Coin[], participants: Coin[]): SerializedTxOutput[] {
   const returns = participants.map(c => transfer(address(c.address, true), c.asset));
   if (a.kind === 'payment' || a.kind === 'reserve') {
     check(!assets.length, 'Unexpected asset input');
@@ -131,7 +131,7 @@ function outputs(v: Vault, a: Action, assets: Coin[], participants: Coin[]): Ser
   return [cost, transfer(v.admin.address, assets[0].asset), ...returns, announcement(v), token, unit];
 }
 
-function validateRoles(v: Vault, a: Action, participants: Coin[]) {
+export function validateRoles(v: Vault, a: Action, participants: Coin[]) {
   const rule = policyFor(v, a);
   check(
     participants.length === rule.required &&
@@ -149,7 +149,7 @@ async function checkAction(chain: VaultChain, v: Vault, a: Action): Promise<stri
   return [];
 }
 
-export async function propose(chain: VaultChain, v: Vault, input: Action, selected: string[]): Promise<Proposal> {
+export async function propose(chain: VaultChain, v: Vault, input: Action, selected: string[], voteLocks = false): Promise<Proposal> {
   const a = parseAction(v, input);
   const rule = policyFor(v, a);
   check(selected.length === rule.required && selected.every(r => rule.roles.includes(r)), 'Select the required roles');
@@ -165,7 +165,17 @@ export async function propose(chain: VaultChain, v: Vault, input: Action, select
   } else if (a.kind === 'asset') {
     assets.push(...(await take(chain, await chain.indexed([rule.address], a.name), BigInt(a.amount))));
   }
-  const tx = await fund(chain, [rule.address], assets, outputs(v, a, assets, participants), rule.address, rule.script, participants);
+  const tx = await fund(
+    chain,
+    [rule.address],
+    assets,
+    outputs(v, a, assets, participants),
+    rule.address,
+    rule.script,
+    participants,
+    [],
+    voteLocks,
+  );
   return { vault: v.id, action: a, points: tx.inputs.map(ref), txid: tx.txid, signatures: participants.map(() => null) };
 }
 

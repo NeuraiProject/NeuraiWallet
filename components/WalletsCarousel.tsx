@@ -666,6 +666,7 @@ export const WalletCarouselItem: React.FC<WalletCarouselItemProps> = React.memo(
 interface WalletsCarouselProps extends Partial<FlatListProps<any>> {
   horizontal?: boolean;
   isFlatList?: boolean;
+  renderWalletChildren?: (wallet: TWallet) => React.ReactNode;
   selectedWallet?: string;
   onPress: (item: TWallet) => void;
   onNewWalletPress?: () => void;
@@ -707,6 +708,7 @@ const WalletsCarousel = forwardRef<FlatListRefType, WalletsCarouselProps>((props
     onNewWalletPress,
     searchQuery,
     renderHighlightedText,
+    renderWalletChildren,
     isFlatList = true,
     animateChanges = false,
   } = props;
@@ -990,6 +992,7 @@ const WalletsCarousel = forwardRef<FlatListRefType, WalletsCarouselProps>((props
             isNewWallet={animateChanges && newWalletsMap.current[item.getID()]}
             animationsEnabled={animateChanges}
           />
+          {renderWalletChildren?.(item)}
         </View>
       );
 
@@ -1009,6 +1012,7 @@ const WalletsCarousel = forwardRef<FlatListRefType, WalletsCarouselProps>((props
     onPress,
     props.searchQuery,
     props.renderHighlightedText,
+    renderWalletChildren,
     animateChanges,
     layoutTransition,
     enteringTransition,

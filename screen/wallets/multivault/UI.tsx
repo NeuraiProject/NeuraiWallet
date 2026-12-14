@@ -30,6 +30,12 @@ export function errorText(error: unknown) {
   if (msg.startsWith('Unavailable roles · ')) return msg.replace('Unavailable roles', loc.multivault.unavailable);
   if (msg.startsWith('Insufficient funds for all issues')) return loc.multivault.budgetError;
   if (msg.startsWith('Insufficient')) return loc.multivault.fundsError;
+  if (msg.startsWith('Not enough blocks remaining')) return loc.multivault.tooLate;
+  if (msg.startsWith('Expired or invalid voting period')) return loc.multivault.expired;
+  if (msg.startsWith('Proposal too large for the chain')) return loc.multivault.publicSize;
+  if (msg.startsWith('Proposal too large for this DePIN group')) return loc.multivault.chatSize;
+  if (msg.startsWith('Role locked in another proposal')) return loc.multivault.busyRole;
+  if (msg.startsWith('The proposal or owner addresses changed')) return loc.multivault.stale;
   if (msg.startsWith('Invalid owner token')) return loc.multivault.invalidOwner;
   if (msg.startsWith('Invalid root name')) return loc.multivault.invalidRoot;
   if (msg.startsWith('MultiVault requires')) return loc.multivault.wss;

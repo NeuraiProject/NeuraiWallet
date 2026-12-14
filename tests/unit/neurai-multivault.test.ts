@@ -1,4 +1,16 @@
 import { Buffer } from 'buffer';
+import { chatParts, chatInbox, sendChatParts } from '../../blue_modules/neurai/multivault/chat';
+import {
+  createBallot,
+  inspectBallot,
+  scanBallots,
+  executeBallot,
+  prepareVote,
+  signVote,
+} from '../../blue_modules/neurai/multivault/ballots';
+import { decodeAssetSuffix, inspectSignPsbt, scriptToAddress } from '../../blue_modules/neurai/connect/psbt';
+import { fakePool, openStored } from './helpers/depin-rpc5';
+import { sendDepinGroupMessage } from '../../blue_modules/neurai/depinSend';
 import { BlueURDecoder } from '../../blue_modules/ur';
 import { encodeNeuraiPaymentUri } from '../../class/neurai-uri-match';
 import { vaultFrames, scanValue } from '../../screen/wallets/multivault/UI';
@@ -16,7 +28,6 @@ import { TESTNET_GENESIS_HASH } from '@neuraiproject/neurai-rpc';
 import type { NeuraiBackend } from '../../blue_modules/neurai/NeuraiBackend';
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
 import { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
-import { inspectSignPsbt } from '../../blue_modules/neurai/connect/psbt';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
 import {
   address,
@@ -79,10 +90,21 @@ function fixture() {
   };
   const cash = (dest: string, n = 8n) => add(dest, 'XNA', COIN * n, createXnaOutput(dest, COIN * n));
   const role = (dest: string, name: string) => add(dest, name, COIN, createOwnerAssetIssueOutput(dest, name, marker));
+  const ledger = {
+    height: 120,
+    index: true,
+    archive: new Map<string, string>(),
+    notices: [] as { channel: string; txid: string; vout: number; op_return_matches: boolean; op_return: string }[],
+  };
   const rpc = jest.fn(async (method: string, params: any[]) => {
     const [arg] = params;
     const row = rows.find(r => r.txid === arg);
     switch (method) {
+      case 'getblockcount':
+        return ledger.height;
+      case 'getchannelmessages':
+        if (!ledger.index) throw Error('channel index disabled');
+        return { channel: arg, messages: ledger.notices.filter(n => n.channel === arg) };
       case 'getblockhash':
         return TESTNET_GENESIS_HASH;
       case 'getblockchaininfo':
@@ -94,7 +116,7 @@ function fixture() {
       case 'listaddressesbyasset':
         return Object.fromEntries(rows.filter(r => r.assetName === arg).map(r => [r.address, 1]));
       case 'getrawtransaction':
-        return params[1] ? { confirmations: 2 } : row?.hex;
+        return params[1] ? { confirmations: 2 } : (row?.hex ?? ledger.archive.get(arg));
       case 'gettxout':
         return row ? { confirmations: 1, scriptPubKey: { hex: row.script } } : null;
       case 'getassetdata':
@@ -106,7 +128,20 @@ function fixture() {
     }
   });
   const backend = { chain: 'xna-test', kind: 'wss', rpc, broadcast: jest.fn() } as unknown as NeuraiBackend;
-  return { rows, backend, add, role, cash, rpc };
+  function mineRole(hex: string, name: string) {
+    const tx = parseTransaction(hex);
+    const outputIndex = tx.outputs.findIndex(o => decodeAssetSuffix(Buffer.from(o.scriptPubKeyHex, 'hex'))?.name === name);
+    const script = tx.outputs[outputIndex].scriptPubKeyHex;
+    const dest = scriptToAddress(script, true)!;
+    const row = rows.find(r => r.assetName === name)!;
+    const txid = computeTxid(hex);
+    if (row.address === dest)
+      ledger.notices.push({ channel: name, txid, vout: outputIndex, op_return_matches: true, op_return: '4d564231' });
+    ledger.archive.set(row.txid, row.hex);
+    Object.assign(row, { hex, address: dest, script, txid, outputIndex });
+    ledger.height++;
+  }
+  return { rows, backend, add, role, cash, rpc, ledger, mineRole };
 }
 
 describe('MultiVault policy and chain identity', () => {
@@ -426,4 +461,154 @@ describe('MultiVault with strict PQ testnet addresses', () => {
     expect(computeTxid(coin.previousTx)).toBe(txid);
     expect(coin.previousTx.length).toBeLessThan(hex.length / 10);
   });
+});
+
+describe('Public MultiVault votes', () => {
+  async function setup() {
+    const data = fixture();
+    const { role, cash, backend } = data;
+    const a = NeuraiPQWallet.forNetwork('testnet', seed);
+    const b = NeuraiHDWallet.forNetwork('testnet', seed);
+    a.setBackend({ ...backend, chain: 'xna-pq-test' });
+    b.setBackend(backend);
+    const [alice] = await a.getAddressesAsync();
+    const [bob] = await b.getAddressesAsync();
+    cash(ext.pay.address);
+    cash(alice);
+    cash(bob);
+    role(alice, 'ALICE!');
+    role(bob, 'BOB!');
+    role(recv(8), 'CARL!');
+    const chain = await connectVault(backend);
+    const action = { kind: 'payment', to: recv(6), amount: String(COIN) } as const;
+    const draft = await createBallot(chain, ext, action, ['ALICE!', 'BOB!'], 12);
+    const plan = draft.plan;
+    async function cast(kind: 'approve' | 'announce' | 'recover', second = false) {
+      const wallet = second ? b : a;
+      const name = second ? 'BOB!' : 'ALICE!';
+      const review = await prepareVote(chain, ext, wallet, { kind, role: name, plan });
+      const { hex } = await signVote(chain, ext, wallet, review);
+      expect(review.tx.fee).toBeGreaterThanOrEqual(BigInt(estimateTransactionSize(hex).vsize) * 1200n);
+      data.mineRole(hex, name);
+      return hex;
+    }
+    return { ...data, chain, alice, bob, a, b, action, draft, plan, cast };
+  }
+  it('finds older announcements through NIP-048 and ignores mismatched content and expired entries', async () => {
+    const { cast, plan, ledger, chain, a, action, mineRole } = await setup();
+    await cast('announce');
+    const second = await createBallot(chain, ext, { ...action, amount: '200000000' }, plan.roles, 20);
+    const req = await prepareVote(chain, ext, a, { kind: 'announce', role: 'ALICE!', plan: second.plan });
+    mineRole((await signVote(chain, ext, a, req)).hex, 'ALICE!');
+    const inbox = await scanBallots(chain, ext);
+    expect(inbox.pending).toHaveLength(2);
+    expect(inbox.pending).toContainEqual(plan);
+    ledger.notices[0].op_return_matches = false;
+    expect((await scanBallots(chain, ext)).pending).toEqual([second.plan]);
+    ledger.notices[0].op_return_matches = true;
+    ledger.height = plan.T - 1;
+    await expect(cast('approve')).rejects.toThrow('Not enough blocks remaining');
+    ledger.height = plan.T;
+    expect((await scanBallots(chain, ext)).pending).toEqual([second.plan]);
+  });
+  it('distinguishes an announcement from an approval and executes only after both locks are confirmed', async () => {
+    const { chain, cast, plan, alice, bob, backend, ledger, draft, action, a } = await setup();
+    await expect(executeBallot(chain, ext, draft)).rejects.toThrow('Not enough votes');
+    await expect(inspectBallot(chain, ext, { ...plan, action: { ...action, amount: '1' } })).rejects.toThrow('changed');
+    await expect(inspectBallot(chain, ext, { ...plan, T: plan.T + 1 })).rejects.toThrow('changed');
+    await expect(prepareVote(chain, ext, a, { kind: 'approve', role: 'BOB!', plan })).rejects.toThrow('Not your role');
+    await cast('announce');
+    expect(ledger.notices).toHaveLength(1);
+    expect(await scanBallots(chain, ext)).toMatchObject({ pending: [plan], votes: [], index: true });
+    expect((await chain.holder('ALICE!')).address).toBe(alice);
+    await cast('approve');
+    ledger.index = false;
+    const inbox = await scanBallots(chain, ext);
+    expect(inbox.index).toBe(false);
+    expect(inbox.pending).toEqual([plan]);
+    expect(inbox.votes.map(x => x.role)).toEqual(['ALICE!']);
+    await expect(chain.holder('ALICE!')).rejects.toThrow();
+    await expect(executeBallot(chain, ext, draft)).rejects.toThrow('Not enough votes');
+    await cast('approve', true);
+    const ready = await inspectBallot(chain, ext, plan);
+    const { hex } = await executeBallot(chain, ext, ready);
+    const tx = parseTransaction(hex);
+    expect(tx.outputs).toContainEqual(transfer(alice, 'ALICE!'));
+    expect(tx.outputs).toContainEqual(transfer(bob, 'BOB!'));
+    expect(tx.outputs).toContainEqual(createXnaOutput(action.to, COIN));
+    expect(ready.tx.fee).toBeGreaterThanOrEqual(BigInt(estimateTransactionSize(hex).vsize) * 1200n);
+    expect(backend.broadcast).not.toHaveBeenCalled();
+  });
+  it('allows a safe return after timeout even if the original vault input is spent and the channel index is down', async () => {
+    const { chain, cast, plan, alice, ledger, rows, draft } = await setup();
+    await cast('approve');
+    await expect(cast('recover')).rejects.toThrow('cannot be returned');
+    ledger.index = false;
+    ledger.height = plan.T;
+    rows.shift();
+    const inbox = await scanBallots(chain, ext);
+    expect(inbox.pending).toEqual([]);
+    expect(inbox.votes[0].back).toBe(alice);
+    await expect(executeBallot(chain, ext, draft)).rejects.toThrow('Expired');
+    const tx = parseTransaction(await cast('recover'));
+    expect(tx.outputs).toContainEqual(transfer(alice, 'ALICE!'));
+    expect((await chain.holder('ALICE!')).address).toBe(alice);
+  });
+  it('exchanges a PQ approval through encrypted DePIN group messages without trusting chat membership as a vote', async () => {
+    const { chain, action, a, b } = await setup();
+    const p = await propose(chain, ext, action, ['ALICE!', 'BOB!']);
+    const first = await signProposal(chain, ext, p, a);
+    const node = await fakePool({ maxRecipients: 20, complete: true });
+    const pool = await node.verified();
+    const frames = chatParts(ext, first, 1024);
+    expect(frames.length).toBeGreaterThan(1);
+    for (const [i, message] of frames.entries()) {
+      expect(Buffer.byteLength(message)).toBeLessThanOrEqual(1024);
+      await sendDepinGroupMessage({
+        call: node.call,
+        pool,
+        identity: node.legacy,
+        token: '&TEST/NEWS',
+        network: 'testnet',
+        message,
+        timestamp: 1700000000 + i,
+      });
+    }
+    const group = await Promise.all(
+      node.messages.map(async msg => ({ sender: msg.sender, message: (await openStored(msg, '88'.repeat(32)))! })),
+    );
+    expect(chatInbox(ext, group.slice(1))).toEqual([]);
+    expect(chatInbox(ext, [{ ...group[0], sender: 'other' }, ...group.slice(1)])).toEqual([]);
+    expect(chatInbox(ext, [{ ...group[0], message: group[0].message + '?' }, ...group.slice(1)])).toEqual([]);
+    expect(
+      chatInbox(
+        ext,
+        group.map(m => ({ ...m, messageType: 'private' })),
+      ),
+    ).toEqual([]);
+    expect(chatInbox(v, group)).toEqual([]);
+    const recovered = chatInbox(ext, [...group.reverse(), group[0]]);
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0].p).toEqual(first);
+    await expect(finalizeProposal(chain, ext, recovered[0].p)).rejects.toThrow('Not enough signatures');
+    const signed = await signProposal(chain, ext, recovered[0].p, b);
+    expect((await finalizeProposal(chain, ext, signed)).hex.length).toBeGreaterThan(5000);
+  });
+});
+
+it('resumes DePIN at the first missing receipt and restarts when the signed batch changes', async () => {
+  const progress = { first: '', next: 0 };
+  const arrived: string[] = [];
+  const post = jest.fn(async (s: string) => {
+    arrived.push(s);
+  });
+  const parts = ['start', 'middle', 'last'];
+  const fail = jest.fn().mockResolvedValueOnce('ok').mockRejectedValueOnce(Error('try later'));
+  await expect(sendChatParts(parts, progress, fail, () => {})).rejects.toThrow('try later');
+  expect(progress.next).toBe(1);
+  await sendChatParts(parts, progress, post, () => {});
+  expect(arrived).toEqual(['middle', 'last']);
+  progress.next = 1;
+  await sendChatParts(['updated', 'new'], progress, post, () => {});
+  expect(arrived.slice(-2)).toEqual(['updated', 'new']);
 });

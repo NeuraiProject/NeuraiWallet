@@ -9,7 +9,7 @@ import { ScanQRCodeParamList } from './DetailViewStackParamList';
 
 export type AddWalletStackParamList = {
   AddWallet: { initialNetwork: 'testnet' } | undefined;
-  MultiVault: { walletID?: string } | undefined;
+  MultiVault: { walletID: string; vaultID?: string } | undefined;
   PleaseBackup: {
     walletID: string;
   };

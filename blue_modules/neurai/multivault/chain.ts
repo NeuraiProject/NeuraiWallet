@@ -4,9 +4,12 @@ import {
   parseTransaction,
   serializeTransaction,
   createXnaOutput,
+  createTransferWithMessageOutput,
   createAssetTransferOutput,
   createOwnerAssetIssueOutput,
 } from '@neuraiproject/neurai-create-transaction';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, encodeNullDataScript } from '@neuraiproject/neurai-scripts';
 import { TESTNET_GENESIS_HASH } from '@neuraiproject/neurai-rpc';
 import type { NeuraiBackend } from '../NeuraiBackend';
 import { isTestnetChain } from '../networkConfig';
@@ -22,6 +25,7 @@ export interface Coin extends Ref {
   asset: string;
   amount: bigint;
   previousTx: string;
+  voteHash?: string;
 }
 export interface Indexed extends Ref {
   address: string;
@@ -38,6 +42,19 @@ export function ref({ txid, vout }: Ref): Ref {
 }
 export function distinct(points: Ref[]) {
   check(new Set(points.map(p => JSON.stringify(ref(p)))).size === points.length, 'Duplicate input');
+}
+
+// Positronic relays a single data carrier of at most 1600 script bytes.
+// Accept one canonical push with the MultiVault ballot prefix only.
+export function noteBytes(outputs: { scriptPubKeyHex: string; valueSats: bigint }[]): Buffer | undefined {
+  const notes = outputs.filter(o => o.scriptPubKeyHex.startsWith('6a'));
+  if (notes.length !== 1 || notes[0].valueSats !== 0n) return;
+  const script = notes[0].scriptPubKeyHex;
+  if (script.length > 3200) return;
+  const op = script.slice(2, 4);
+  const bytes = Buffer.from(script.slice(op === '4d' ? 8 : op === '4c' ? 6 : 4), 'hex');
+  if (bytesToHex(bytes.subarray(0, 4)) !== '4d564231') return;
+  if (bytesToHex(encodeNullDataScript(bytes, { allowNonStandard: true })) === script) return bytes;
 }
 
 export class VaultChain {
@@ -72,7 +89,22 @@ export class VaultChain {
     return hex;
   }
 
-  async coin(point: Ref): Promise<Coin> {
+  async height() {
+    const n = await this.backend.rpc<number>('getblockcount', []);
+    check(Number.isSafeInteger(n) && n > 0, 'Unknown block height');
+    return n;
+  }
+
+  async notices(role: string, from: number) {
+    const result = await this.backend.rpc<{
+      channel: string;
+      messages: { txid: string; vout: number; op_return_matches?: boolean; op_return?: string }[];
+    }>('getchannelmessages', [owner(role), { from_height: from, limit: 128 }]);
+    check(result?.channel === role && Array.isArray(result.messages), 'Channel index unavailable');
+    return result.messages.filter(m => m.op_return_matches && m.op_return?.startsWith('4d564231')).slice(-16);
+  }
+
+  async coin(point: Ref, readVote = false): Promise<Coin> {
     const { txid, vout } = ref(point);
     const [previousTx, unspent] = await Promise.all([
       this.raw(txid),
@@ -88,6 +120,7 @@ export class VaultChain {
     const dest = scriptToAddress(script, true);
     check(dest, 'Unknown output script');
     const data = decodeAssetSuffix(Buffer.from(script, 'hex'));
+    let voteHash: string | undefined;
     let asset = 'XNA',
       amount = valueSats;
     if (data) {
@@ -95,14 +128,23 @@ export class VaultChain {
       check(valueSats === 0n && ['owner', 'transfer', 'issue', 'reissue'].includes(data.operation), 'Unexpected asset input');
       amount = data.operation === 'owner' ? COIN : xnaToSats(data.amount ?? '');
       if (asset.endsWith('!')) {
+        const standard = (['xna', 'rvn'] as const).some(assetMarker =>
+          [createOwnerAssetIssueOutput(dest, asset, { assetMarker }), createAssetTransferOutput(dest, asset, COIN, { assetMarker })].some(
+            o => o.scriptPubKeyHex === script,
+          ),
+        );
+        // A public proposal returns the owner to its signer with the digest
+        // of the announcement. Vote locks are accepted only by the ballot reader.
+        const payload = !standard && noteBytes(tx.outputs);
+        const message = payload && bytesToHex(sha256(payload));
+        const matches = (hash: string) =>
+          createTransferWithMessageOutput({ address: dest, assetName: asset, amountRaw: COIN, message: hash, ...marker })
+            .scriptPubKeyHex === script;
+        if (readVote && payload && payload.length > 36 && matches(bytesToHex(payload.subarray(4, 36)))) {
+          voteHash = bytesToHex(payload.subarray(4, 36));
+        }
         check(
-          amount === COIN &&
-            (['xna', 'rvn'] as const).some(assetMarker =>
-              [
-                createOwnerAssetIssueOutput(dest, asset, { assetMarker }),
-                createAssetTransferOutput(dest, asset, COIN, { assetMarker }),
-              ].some(o => o.scriptPubKeyHex === script),
-            ),
+          amount === COIN && (standard || (message && matches(message)) || voteHash),
           'Owner has a message or an unsupported script. Transfer it to yourself without a message first.',
         );
       }
@@ -110,16 +152,16 @@ export class VaultChain {
     check(amount > 0n, 'Empty output');
     // A previous vault spend may contain 16 large PQ witnesses. Its txid
     // commits to the stripped transaction, which suffices for every PSBT input.
-    return { txid, vout, previousTx: serializeTransaction(tx, { includeWitness: false }), address: dest, asset, amount };
+    return { txid, vout, voteHash, previousTx: serializeTransaction(tx, { includeWitness: false }), address: dest, asset, amount };
   }
 
-  async holder(role: string) {
+  async holder(role: string, readVote = false) {
     const balances = await this.backend.rpc<Record<string, unknown>>('listaddressesbyasset', [owner(role)]);
     check(balances && typeof balances === 'object' && Object.keys(balances).length === 1, `Missing or ambiguous owner ${role}`);
     const dest = address(Object.keys(balances)[0]);
     const coins = await this.indexed([dest], role);
     check(coins.length === 1 && coins[0].amount === COIN, `No confirmed owner ${role}`);
-    const coin = await this.coin(coins[0]);
+    const coin = await this.coin(coins[0], readVote);
     check(coin.address === dest && coin.asset === role, `Wrong owner ${role}`);
     return coin;
   }

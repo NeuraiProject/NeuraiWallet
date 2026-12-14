@@ -1,8 +1,9 @@
 import { DrawerContentScrollView, DrawerContentComponentProps } from '@react-navigation/drawer';
 import { useIsFocused, useNavigationState } from '@react-navigation/native';
 import React, { memo, useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
-import { StyleSheet, View, ViewStyle, Animated, ScrollView } from 'react-native';
+import { View, Animated, ScrollView } from 'react-native';
 import { TWallet } from '../../class/wallets/types';
+import VaultCards from '../../components/home/VaultCards';
 import { Header } from '../../components/Header';
 import { useTheme } from '../../components/themes';
 import WalletsCarousel from '../../components/WalletsCarousel';
@@ -12,6 +13,8 @@ import TotalWalletsBalance from '../../components/TotalWalletsBalance';
 import { useSettings } from '../../hooks/context/useSettings';
 import { useExtendedNavigation } from '../../hooks/useExtendedNavigation';
 import { useNetworkSelection } from '../../hooks/useNetworkSelection';
+
+const renderVaults = (wallet: TWallet) => <VaultCards wallet={wallet} active />;
 
 enum WalletActionType {
   SetWallets = 'SET_WALLETS',
@@ -193,13 +196,7 @@ const DrawerList: React.FC<DrawerContentComponentProps> = memo((props: DrawerCon
     return currentScreenName === 'WalletsList';
   }, [navigationState]);
 
-  const stylesHook = useMemo(
-    () =>
-      StyleSheet.create({
-        root: { backgroundColor: colors.elevated } as ViewStyle,
-      }),
-    [colors.elevated],
-  );
+  const rootStyle = useMemo(() => ({ backgroundColor: colors.elevated }), [colors.elevated]);
 
   useEffect(() => {
     dispatch({ type: WalletActionType.SetWallets, wallets });
@@ -240,7 +237,7 @@ const DrawerList: React.FC<DrawerContentComponentProps> = memo((props: DrawerCon
     <DrawerContentScrollView
       ref={scrollViewRef}
       {...props}
-      contentContainerStyle={stylesHook.root}
+      contentContainerStyle={rootStyle}
       contentInsetAdjustmentBehavior="automatic"
       automaticallyAdjustContentInsets={true}
       showsHorizontalScrollIndicator={false}
@@ -249,7 +246,7 @@ const DrawerList: React.FC<DrawerContentComponentProps> = memo((props: DrawerCon
     >
       <Header leftText={loc.wallets.list_title} onNewWalletPress={onNewWalletPress} isDrawerList />
       {isTotalBalanceEnabled && (
-        <View style={stylesHook.root}>
+        <View style={rootStyle}>
           <TotalWalletsBalance />
         </View>
       )}
@@ -262,6 +259,7 @@ const DrawerList: React.FC<DrawerContentComponentProps> = memo((props: DrawerCon
           ref={walletsCarousel}
           horizontal={false}
           isFlatList={false}
+          renderWalletChildren={renderVaults}
           onNewWalletPress={onNewWalletPress}
           testID="WalletsList"
           selectedWallet={isWalletsListActive ? undefined : currentSelectedWalletID}

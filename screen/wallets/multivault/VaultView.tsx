@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Alert } from 'react-native';
 import type { TWallet } from '../../../class/wallets/types';
 import { parseVault, type Vault } from '../../../blue_modules/neurai/multivault/policy';
 import { connectVault } from '../../../blue_modules/neurai/multivault/chain';
 import { snapshot, type Snapshot, type VaultRecord } from '../../../blue_modules/neurai/multivault/records';
 import {
+  encodeProposal,
   type Action,
   type Proposal,
   type Review,
@@ -17,6 +18,9 @@ import { satsToXna } from '../../../blue_modules/neurai/amounts';
 import { Block, Btn, Info, Option, Title, Summary, money, ratio, short, ImportCode, TransferCode, useStartAtTop, type Run } from './UI';
 import { Setup } from './Setup';
 import { actionName, Editor, makeProposal, ReviewPanel } from './Proposals';
+import { createBallot, type BallotReview } from '../../../blue_modules/neurai/multivault/ballots';
+import { PublicInbox, PublicReview, type PublicPage } from './Ballots';
+import { VaultChat } from './VaultChat';
 import { Formation } from './Formation';
 import loc from '../../../loc';
 
@@ -29,7 +33,8 @@ interface Props {
   remove: () => Promise<void>;
 }
 export function VaultView({ record, wallet, run, save, remove, signers }: Props) {
-  const v = parseVault(record.code);
+  const v = useMemo(() => parseVault(record.code), [record.code]);
+  const [page, show] = useState<PublicPage>();
   const [state, setState] = useState<Snapshot>();
   const [review, setReview] = useState<Review>();
   const [kind, choose] = useState<Action['kind']>();
@@ -38,7 +43,7 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
   const [importing, setImporting] = useState(false);
   const [checked, confirm] = useState(false);
   const [message, setMessage] = useState('');
-  useStartAtTop([kind, next?.id, sharing, importing, review?.p.txid, record.formation?.txids.length].join('/'));
+  useStartAtTop([kind, next?.id, sharing, importing, !!page, review?.p.txid, record.formation?.txids.length].join('/'));
   const refresh = async () => {
     setState(undefined);
     setSharing(undefined);
@@ -61,23 +66,24 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
     setReview(r);
   };
   const reset = () => {
+    show(undefined);
     setNext(undefined);
     choose(undefined);
     setReview(undefined);
     setSharing(undefined);
     setImporting(false);
   };
-  const done = async (p: Proposal, txid: string) => {
+  const finish = async (txid: string, action?: Action, proposalId?: string) => {
     const extra =
-      p.action.kind === 'migrate'
-        ? { code: p.action.next, label: record.label + ' · ' + loc.multivault.updated, proposals: [] }
-        : undefined;
-    await save({ ...record, proposals: record.proposals.filter(x => x.txid !== p.txid), lastTx: txid }, extra);
-    setMessage(loc.multivault.broadcast);
+      action?.kind === 'migrate' ? { code: action.next, label: record.label + ' · ' + loc.multivault.updated, proposals: [] } : undefined;
+    await save({ ...record, proposals: record.proposals.filter(x => x.txid !== proposalId), lastTx: txid }, extra);
+    setMessage(action ? loc.multivault.broadcast : loc.multivault.voteSent);
     reset();
     setState(undefined);
     confirm(false);
   };
+  const done = (p: Proposal, txid: string) => finish(txid, p.action, p.txid);
+  const sentPublic = (txid: string, executed?: BallotReview) => finish(txid, executed?.plan.action);
   const erase = (proposal?: Proposal) =>
     Alert.alert(loc.multivault.remove, proposal ? loc.multivault.stillValid : loc.multivault.forgetWarning, [
       { text: loc._.cancel, style: 'cancel' },
@@ -96,10 +102,20 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
         <Btn title={loc.multivault.remove} onPress={() => erase()} />
       </>
     );
+  if (page)
+    return (
+      <>
+        <PublicReview {...{ v, wallet, run, page }} refresh={show} done={sentPublic} />
+        {back}
+      </>
+    );
   if (review)
     return (
       <>
         <ReviewPanel {...{ v, review, record, wallet, signers, run, keep, done }} />
+        {record.proposals.some(p => encodeProposal(p) === encodeProposal(review.p)) && (
+          <VaultChat key={JSON.stringify(review.p.signatures.map(Boolean))} {...{ v, wallet, record, save, run, open, review }} />
+        )}
         {back}
       </>
     );
@@ -115,7 +131,13 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
       <>
         <Editor
           {...{ v, state, run, kind, next }}
-          accept={async (a, roles) => {
+          accept={async (a, roles, blocks) => {
+            if (blocks !== undefined) {
+              const chain = await connectVault(wallet.getBackend());
+              const created = await createBallot(chain, v, a, roles, blocks);
+              show({ review: created, draft: true });
+              return;
+            }
             const result = await makeProposal(wallet, v, a, roles);
             await open(result);
           }}
@@ -173,6 +195,17 @@ export function VaultView({ record, wallet, run, save, remove, signers }: Props)
         <Btn primary={!state} title={state ? loc.multivault.refresh : loc.multivault.verify} onPress={() => run(refresh)} />
         <Btn title={loc.multivault.shareVault} onPress={() => setSharing('vault')} />
       </Block>
+      <PublicInbox {...{ wallet, v, run }} open={show} />
+      <Block>
+        <Option
+          multiple
+          title={loc.multivault.watch}
+          on={!!record.watchVotes}
+          select={() => run(() => save({ ...record, watchVotes: !record.watchVotes }))}
+        />
+        <Info>{loc.multivault.watchHint}</Info>
+      </Block>
+      <VaultChat {...{ v, wallet, record, save, run, open }} />
       <Summary v={v} />
       {state && (
         <>
