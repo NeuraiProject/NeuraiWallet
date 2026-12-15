@@ -1,5 +1,6 @@
 {
   "multivault": {
+    "explorerError": "Could not open the explorer. You can copy the transaction ID and look it up manually.",
     "confirmedVotes": "Confirmed votes",
     "savedSignature": "Your signature is saved. Share the signed transaction with the group.",
     "hideParticipants": "Hide participants",

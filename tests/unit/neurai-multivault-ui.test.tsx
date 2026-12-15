@@ -1,7 +1,8 @@
 import React from 'react';
 import Clipboard from '@react-native-clipboard/clipboard';
-import { Alert, DeviceEventEmitter, Platform, ScrollView, StyleSheet, TextInput } from 'react-native';
+import { Alert, DeviceEventEmitter, Linking, Platform, ScrollView, StyleSheet, TextInput } from 'react-native';
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react-native';
+import dayjs from 'dayjs';
 import { ThemeProvider } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { getAddressPair, getPQAddress } from '@neuraiproject/neurai-key';
@@ -63,6 +64,12 @@ jest.mock('../../blue_modules/currency', () => ({
 jest.mock('@react-navigation/drawer', () => ({ useDrawerStatus: () => 'open' }));
 jest.mock('../../hooks/useHomeWallet', () => ({
   useHomeWallet: () => ({ wallet: mockStorage.wallets[0], network: 'testnet', select: jest.fn() }),
+}));
+jest.mock('../../hooks/context/useSettings', () => ({
+  useSettings: () => ({
+    selectedBlockExplorer: { url: 'https://mainnet.example' },
+    selectedTestnetBlockExplorer: { url: 'https://testnet.example/explorer/' },
+  }),
 }));
 jest.mock('../../hooks/context/useStorage', () => ({ useStorage: () => mockStorage }));
 jest.mock('../../hooks/useExtendedNavigation', () => ({ useExtendedNavigation: () => mockNavigation }));
@@ -425,6 +432,12 @@ describe('MultiVault side menu', () => {
     const rules = within(screen.getByTestId('VaultRules'));
     expect(header.getByText('P2AH · ' + labels.depin)).toBeTruthy();
     expect(header.getByText('2/3')).toBeTruthy();
+    expect(header.queryByText(labels.payments)).toBeNull();
+    expect(header.getByLabelText(labels.payments + ' 2/3')).toBeTruthy();
+    expect(header.queryByText('QR')).toBeNull();
+    expect(header.getByLabelText(labels.contractQR)).toBeTruthy();
+    expect(rules.getByText(labels.payments)).toBeTruthy();
+    expect(screen.queryByTestId('VaultLastTransaction')).toBeNull();
     expect(header.getByText(group.pay.address)).toBeTruthy();
     expect(rules.getByText('3/3')).toBeTruthy();
     expect(rules.getByText(group.admin!.address)).toBeTruthy();
@@ -439,6 +452,82 @@ describe('MultiVault side menu', () => {
     expect(screen.getByText(labels.linkChat)).toBeTruthy();
     expect(screen.getByText(labels.refreshVotes)).toBeTruthy();
     expect(screen.queryByText(labels.remove)).toBeNull();
+  });
+
+  describe('last vault transaction', () => {
+    const txid = '0123456789abcdef'.repeat(4);
+    const raw = {
+      txid,
+      confirmations: 3,
+      height: 62525,
+      blocktime: 1795790851,
+      vin: [{ valueSat: 200000000 }],
+      vout: [{ valueSat: 100000000 }, { valueSat: 99727600 }],
+    };
+    function setup() {
+      const wallet = account('Alice');
+      wallet.multiVaults = [{ ...treasury, lastTx: txid }];
+      mockStorage.wallets = [wallet];
+      mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+      mockHeight.mockResolvedValue(432);
+      const rpc = jest.fn();
+      const onChainTip = jest.fn((_cb: (height: number) => void) => jest.fn());
+      jest.mocked(wallet.getBackend).mockReturnValue({ rpc, onChainTip } as unknown as ReturnType<typeof wallet.getBackend>);
+      return { wallet, rpc, onChainTip };
+    }
+    it('updates from pending to confirmed on a new block and copies the full id', async () => {
+      const { rpc, onChainTip } = setup();
+      rpc.mockResolvedValueOnce({ txid, confirmations: 0, vin: [{}], vout: [] }).mockResolvedValue(raw);
+      await showWithTheme(<MultiVault />);
+      const card = within(screen.getByTestId('VaultLastTransaction'));
+      expect(card.getByText(loc.transactions.status_pending)).toBeTruthy();
+      expect(card.queryByText(loc.transactions.details_fee)).toBeNull();
+      expect(rpc).toHaveBeenCalledWith('getrawtransaction', [txid, true]);
+      expect(onChainTip).toHaveBeenCalledTimes(1);
+      await act(async () => onChainTip.mock.calls[0][0](62527));
+      expect(card.getByText(String(loc.formatString(loc.transactions.status_confirmed, { count: '3' })))).toBeTruthy();
+      expect(card.getByText(dayjs.unix(raw.blocktime).format('LLL'))).toBeTruthy();
+      expect(card.getByText(raw.height.toLocaleString())).toBeTruthy();
+      expect(card.getByText('0.002724 XNA')).toBeTruthy();
+      fireEvent.press(card.getByTestId('VaultCopyTransaction'));
+      expect(Clipboard.setString).toHaveBeenCalledWith(txid);
+      expect(card.getByText(loc.transactions.txid_copied)).toBeTruthy();
+    });
+    it.each(['offline', 'different txid'])(
+      'keeps the correct testnet link and voting inbox when details are unavailable (%s)',
+      async failure => {
+        const { rpc } = setup();
+        if (failure === 'offline') rpc.mockRejectedValue(new Error('offline'));
+        else rpc.mockResolvedValue({ ...raw, txid: 'f'.repeat(64) });
+        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+        try {
+          await showWithTheme(<MultiVault />, BlueDarkTheme);
+          expect(screen.getByText(loc.transactions.details_unavailable)).toBeTruthy();
+          expect(screen.queryByText('0.002724 XNA')).toBeNull();
+          expect(screen.getByText(txid)).toBeTruthy();
+          expect(open).not.toHaveBeenCalled();
+          fireEvent.press(screen.getByTestId('VaultOpenExplorer'));
+          expect(open).toHaveBeenCalledWith('https://testnet.example/explorer/tx/' + txid);
+          fireEvent.press(screen.getByTestId('VaultTab-proposals'));
+          expect(screen.getByText(labels.height + ' · 432')).toBeTruthy();
+          expect(screen.queryByText(labels.scanFailed)).toBeNull();
+        } finally {
+          open.mockRestore();
+        }
+      },
+    );
+    it('shows the last completed issuance while keeping hidden values private', async () => {
+      const { wallet, rpc } = setup();
+      wallet.hideBalance = true;
+      wallet.multiVaults = [{ ...treasury, formation: { existing: false, txids: [txid], destinations } }];
+      rpc.mockResolvedValue({ ...raw, confirmations: 1 });
+      await showWithTheme(<MultiVault />, BlueDarkTheme);
+      const card = within(screen.getByTestId('VaultLastTransaction'));
+      expect(card.getByText(loc.transactions.status_confirmed_one)).toBeTruthy();
+      expect(card.getByText('•••• XNA')).toBeTruthy();
+      expect(card.queryByText('0.002724 XNA')).toBeNull();
+      expect(wallet.getAddressesAsync).not.toHaveBeenCalled();
+    });
   });
 
   it('identifies a shared administration address and keeps confirmed balances private', async () => {

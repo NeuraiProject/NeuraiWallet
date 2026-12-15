@@ -1,5 +1,6 @@
 {
   "multivault": {
+    "explorerError": "No se pudo abrir el explorador. Puedes copiar el ID de la transacción y buscarlo manualmente.",
     "confirmedVotes": "Votos confirmados",
     "savedSignature": "Firma guardada. Comparte la transacción firmada con el grupo.",
     "hideParticipants": "Ocultar participantes",

@@ -25,6 +25,7 @@ import { PublicInbox, PublicReview, PublicReceipt, reviewVote, type PublicPage, 
 import { VaultChat } from './VaultChat';
 import { VaultHeader, VaultRules, VaultTabs, RemoveVault, type VaultTab } from './VaultOverview';
 import { VaultParticipants, VaultBalance } from './VaultHoldings';
+import { VaultTransaction } from './VaultTransaction';
 import { VaultAddressQR } from './VaultAddressQR';
 import { Formation } from './Formation';
 import loc from '../../../loc';
@@ -54,7 +55,11 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
   const [receipt, setReceipt] = useState<VoteReceipt>();
   const [message, setMessage] = useState('');
   const subpage = !!(page || review || kind || importing || sharing);
-  const activity = useVaultActivity(wallet, { enabled: !record.formation && !subpage, openCode: v.code });
+  const issued = record.formation?.txids;
+  const last = issued ? issued[issued.length - 1] : record.lastTx;
+  const lastId = typeof last === 'string' && /^[a-f0-9]{64}$/.test(last) ? last : undefined;
+  const activity = useVaultActivity(wallet, { enabled: !subpage, openCode: record.formation ? '' : v.code, txid: lastId });
+  const lastTransaction = lastId && <VaultTransaction key={lastId} wallet={wallet} txid={lastId} details={activity.details} />;
   useStartAtTop([tab, kind, next?.id, sharing, importing, !!page, review?.p.txid, record.formation?.txids.length].join('/'));
   const refresh = async () => {
     setState(undefined);
@@ -132,7 +137,7 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
   if (record.formation)
     return (
       <>
-        <Formation {...{ v, wallet, record, run, save }} />
+        <Formation {...{ v, wallet, record, run, save, lastTransaction }} />
         <RemoveVault onPress={() => erase()} />
       </>
     );
@@ -270,12 +275,7 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
               )}
             </>
           )}
-          {record.lastTx && (
-            <Block>
-              <Title>{loc.multivault.last}</Title>
-              <Info>{record.lastTx}</Info>
-            </Block>
-          )}
+          {lastTransaction}
         </>
       )}
       {tab === 'proposals' && (

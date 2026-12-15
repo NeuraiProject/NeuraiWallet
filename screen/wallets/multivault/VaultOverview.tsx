@@ -36,9 +36,6 @@ function Quorum({ v }: { v: Vault }) {
       <Text style={styles.threshold} numberOfLines={1} adjustsFontSizeToFit>
         {quorum}
       </Text>
-      <Text style={styles.dialLabel} numberOfLines={1} adjustsFontSizeToFit>
-        {loc.multivault.payments}
-      </Text>
     </View>
   );
 }
@@ -106,9 +103,8 @@ export function VaultHeader({ v, wallet, name, pending, onQR }: HeaderProps) {
             testID="VaultPaymentQR"
             style={({ pressed }) => [styles.qr, { backgroundColor: p.accentSoft }, pressed && styles.pressed]}
           >
-            <View pointerEvents="none" style={styles.qrContent}>
-              <Icon name="qr-code-2" type="material" size={27} color={p.accentText} />
-              <Text style={[styles.qrText, { color: p.accentText }]}>QR</Text>
+            <View pointerEvents="none">
+              <Icon name="qr-code-2" type="material" size={29} color={p.accentText} />
             </View>
           </Pressable>
         )}
@@ -273,15 +269,12 @@ const styles = StyleSheet.create({
   walletID: { color: '#bac3d1', fontFamily: mono, fontSize: 11, flexShrink: 1 },
   dial: { width: 78, height: 78, alignItems: 'center', justifyContent: 'center' },
   ring: { position: 'absolute', top: 0, left: 0 },
-  threshold: { fontWeight: '700', fontSize: 20, color: '#ffffff', maxWidth: 59, fontVariant: ['tabular-nums'] },
-  dialLabel: { fontSize: 10, color: '#d3dae2', fontWeight: '500', maxWidth: 52 },
+  threshold: { fontWeight: '700', fontSize: 23, color: '#ffffff', maxWidth: 59, includeFontPadding: false, fontVariant: ['tabular-nums'] },
   addressRow: { paddingVertical: 15, paddingHorizontal: 17, columnGap: 14 },
   addressTitle: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
   label: { fontSize: 13, fontWeight: '500' },
   value: { marginTop: 5, fontSize: 13, lineHeight: 19, fontFamily: mono },
-  qr: { width: 54, minHeight: 58, alignItems: 'center', justifyContent: 'center', borderRadius: 15 },
-  qrContent: { alignItems: 'center', gap: 2 },
-  qrText: { fontSize: 11, fontWeight: '700' },
+  qr: { width: 50, height: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 15 },
   rules: { paddingHorizontal: 16 },
   detail: { paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth * 2, gap: 6 },
   heading: { fontSize: 15, fontWeight: '600', flexShrink: 1 },

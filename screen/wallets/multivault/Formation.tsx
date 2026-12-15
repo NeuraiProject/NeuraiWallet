@@ -15,12 +15,14 @@ export function Formation({
   wallet,
   run,
   save,
+  lastTransaction,
 }: {
   v: Vault;
   record: VaultRecord;
   wallet: TWallet;
   run: Run;
   save: (r: VaultRecord) => Promise<void>;
+  lastTransaction?: React.ReactNode;
 }) {
   const { requireUnlock } = useConnectApprovalGate();
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof prepareIssue>>>();
@@ -78,11 +80,6 @@ export function Formation({
         </Info>
         <Info warn>{loc.multivault.stages}</Info>
         {f.existing && <Info warn>{loc.multivault.cede}</Info>}
-        {last && (
-          <Info>
-            {loc.multivault.last} · {last}
-          </Info>
-        )}
         {f.pending ? (
           <>
             <Info warn>{loc.multivault.checkPending}</Info>
@@ -124,6 +121,7 @@ export function Formation({
           <Btn title={loc._.cancel} onPress={() => setPreview(undefined)} />
         </Block>
       )}
+      {lastTransaction}
       <VaultRules v={v} />
       <Block>
         <Title>{loc.multivault.participants}</Title>
