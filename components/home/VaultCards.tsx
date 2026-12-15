@@ -25,7 +25,7 @@ function SavedVaultCards({ wallet, active }: Props) {
 
   return (
     <View style={styles.group} testID={'Vaults-' + wallet.getID()}>
-      {entries.map(({ record, vault }) => {
+      {entries.map(({ record, vault }, index) => {
         const { id, pay, root } = vault;
         const assets = root ?? pay.roles.join(' · ');
         const alias = record.label !== assets && record.label !== 'MultiVault ' + id.slice(0, 6) ? record.label : '';
@@ -39,47 +39,50 @@ function SavedVaultCards({ wallet, active }: Props) {
         const status = record.formation ? loc.multivault.pending : alerts ? loc.multivault.alerts + ' · ' + alerts : 'MultiVault';
         const name = [alias, assets, quorum, status, !record.formation && amount + ' XNA'].filter(Boolean).join(', ');
         return (
-          <Pressable
-            key={id}
-            accessibilityRole="button"
-            accessibilityLabel={String(loc.formatString(loc.multivault.openVault, { name, wallet: wallet.getLabel() }))}
-            testID={'VaultCard-' + id}
-            onPress={() => navigate('AddWalletRoot', { screen: 'MultiVault', params: { walletID: wallet.getID(), vaultID: id } })}
-            style={({ pressed }) => [styles.card, { backgroundColor: p.ground }, pressed && styles.pressed]}
-          >
-            <View style={[styles.icon, { backgroundColor: p.card }]}>
-              <Icon name="groups" type="material" size={20} color={p.accentText} />
-            </View>
-            <View style={styles.details}>
-              <View style={styles.line}>
-                <Text numberOfLines={alias ? 1 : 2} style={[styles.name, { color: p.ink }]}>
-                  {alias || assets}
-                </Text>
-                <View style={[styles.badge, { backgroundColor: p.accentSoft }]}>
-                  <Text style={[styles.quorum, { color: p.accentText }]}>{quorum}</Text>
-                </View>
+          <View key={id} style={styles.branch}>
+            {index < entries.length - 1 && <View style={[styles.trunk, { borderColor: p.vaultLine }]} />}
+            <View style={[styles.elbow, { borderColor: p.vaultLine }]} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={String(loc.formatString(loc.multivault.openVault, { name, wallet: wallet.getLabel() }))}
+              testID={'VaultCard-' + id}
+              onPress={() => navigate('AddWalletRoot', { screen: 'MultiVault', params: { walletID: wallet.getID(), vaultID: id } })}
+              style={({ pressed }) => [styles.card, { backgroundColor: p.vaultBg, borderColor: p.vaultLine }, pressed && styles.pressed]}
+            >
+              <View style={[styles.icon, { backgroundColor: p.vaultTint }]}>
+                <Icon name="groups" type="material" size={20} color={p.vaultInk} />
               </View>
-              {!!alias && (
-                <Text numberOfLines={2} style={[styles.caption, { color: p.muted }]}>
-                  {assets}
-                </Text>
-              )}
-              <View style={styles.line}>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.caption, styles.status, { color: record.formation ? p.pending : alerts ? p.accentText : p.muted }]}
-                >
-                  {status}
-                </Text>
-                {!record.formation && (
-                  <Text numberOfLines={1} style={[styles.amount, { color: p.ink }]}>
-                    {amount}
-                    <Text style={[styles.caption, { color: p.muted }]}> XNA</Text>
+              <View style={styles.details}>
+                <View style={styles.line}>
+                  <Text numberOfLines={alias ? 1 : 2} style={[styles.name, { color: p.ink }]}>
+                    {alias || assets}
+                  </Text>
+                  <View style={[styles.badge, { backgroundColor: p.vaultTint }]}>
+                    <Text style={[styles.quorum, { color: p.vaultInk }]}>{quorum}</Text>
+                  </View>
+                </View>
+                {!!alias && (
+                  <Text numberOfLines={2} style={[styles.caption, { color: p.muted }]}>
+                    {assets}
                   </Text>
                 )}
+                <View style={styles.line}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.caption, styles.status, { color: record.formation ? p.pending : alerts ? p.accentText : p.vaultInk }]}
+                  >
+                    {status}
+                  </Text>
+                  {!record.formation && (
+                    <Text numberOfLines={1} style={[styles.amount, { color: p.ink }]}>
+                      {amount}
+                      <Text style={[styles.caption, { color: p.muted }]}> XNA</Text>
+                    </Text>
+                  )}
+                </View>
               </View>
-            </View>
-          </Pressable>
+            </Pressable>
+          </View>
         );
       })}
       {entries.length !== records?.length && <Text style={[styles.caption, { color: p.pending }]}>{loc.multivault.vaultMissing}</Text>}
@@ -96,8 +99,28 @@ export default function VaultCards(props: Props) {
 }
 
 const styles = StyleSheet.create({
-  group: { marginStart: 24, rowGap: 6 },
-  card: { flexDirection: 'row', alignItems: 'center', columnGap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 18 },
+  group: { alignSelf: 'stretch' },
+  branch: { paddingStart: 28, paddingTop: 6 },
+  trunk: { position: 'absolute', start: 14, top: 0, bottom: 0, borderStartWidth: 1.5 },
+  elbow: {
+    position: 'absolute',
+    start: 14,
+    width: 14,
+    top: 0,
+    bottom: '46%',
+    borderStartWidth: 1.5,
+    borderBottomWidth: 1.5,
+    borderBottomStartRadius: 8,
+  },
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    columnGap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
   pressed: { opacity: 0.6 },
   icon: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   details: { flex: 1, rowGap: 3 },
@@ -107,5 +130,5 @@ const styles = StyleSheet.create({
   quorum: { fontSize: 12, fontWeight: '700' },
   caption: { fontSize: 12, fontWeight: '500' },
   status: { flex: 1 },
-  amount: { fontSize: 14, fontWeight: '700' },
+  amount: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
 });

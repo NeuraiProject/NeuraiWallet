@@ -11,7 +11,7 @@ import { NeuraiHardwareWallet } from '../../class/wallets/neurai-hardware-wallet
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
 import QRCode from '../../components/QRCode';
-import { BlueDefaultTheme } from '../../components/themes';
+import { BlueDarkTheme, BlueDefaultTheme } from '../../components/themes';
 import { createVault, groupRoles, parseVault } from '../../blue_modules/neurai/multivault/policy';
 import HomeWalletsPanel from '../../components/home/HomeWalletsPanel';
 import VaultCards from '../../components/home/VaultCards';
@@ -22,7 +22,8 @@ import { Editor, ReviewPanel } from '../../screen/wallets/multivault/Proposals';
 import { VaultChat } from '../../screen/wallets/multivault/VaultChat';
 import * as ballots from '../../blue_modules/neurai/multivault/ballots';
 import { chatParts } from '../../blue_modules/neurai/multivault/chat';
-import { type Proposal } from '../../blue_modules/neurai/multivault/proposals';
+import * as proposals from '../../blue_modules/neurai/multivault/proposals';
+import type { Proposal } from '../../blue_modules/neurai/multivault/proposals';
 import { Setup } from '../../screen/wallets/multivault/Setup';
 import loc from '../../loc';
 
@@ -32,6 +33,8 @@ const mockStorage: { wallets: TWallet[]; saveToDisk: jest.Mock } = { wallets: []
 const mockIndexed = jest.fn();
 const mockDiscover = jest.fn();
 const mockLookup = jest.fn();
+const mockConfirmed = jest.fn();
+const mockPublish = jest.fn();
 const mockHeight = jest.fn(async () => 432);
 const mockChatMessages: { sender: string; message: string }[] = [];
 const mockSend = jest.fn();
@@ -71,6 +74,8 @@ jest.mock('../../blue_modules/neurai/multivault/chain', () => ({
   ...jest.requireActual('../../blue_modules/neurai/multivault/chain'),
   connectVault: async () => ({
     height: mockHeight,
+    confirmed: mockConfirmed,
+    publish: mockPublish,
     indexed: mockIndexed,
     discover: mockDiscover,
     lookupRoles: mockLookup,
@@ -96,10 +101,10 @@ function account(label: string, kind: 'hd' | 'pq' = 'hd') {
   ]);
   return w;
 }
-const showWithTheme = async (component: React.ReactElement) => {
+const showWithTheme = async (component: React.ReactElement, theme: typeof BlueDefaultTheme | typeof BlueDarkTheme = BlueDefaultTheme) => {
   render(
     <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } }}>
-      <ThemeProvider value={BlueDefaultTheme as never}>{component}</ThemeProvider>
+      <ThemeProvider value={theme as never}>{component}</ThemeProvider>
     </SafeAreaProvider>,
   );
   await act(async () => {});
@@ -331,6 +336,26 @@ describe('MultiVault side menu', () => {
     expect(mockNavigation.navigate).toHaveBeenCalledWith('MultiVault');
   });
 
+  it.each([BlueDefaultTheme, BlueDarkTheme])('separates active wallets, inactive wallets and their vaults (dark = $dark)', async theme => {
+    const first = account('First');
+    const second = account('Second', 'pq');
+    second.multiVaults = [treasury];
+    mockStorage.wallets = [first, second];
+    await showWithTheme(<HomeWalletsPanel {...drawer} />, theme);
+    const style = (id: string) => StyleSheet.flatten(screen.getByTestId(id).props.style);
+    const selected = style('HomePanelWallet-First');
+    const inactive = style('HomePanelWallet-Second');
+    const vault = style('VaultCard-' + group.id);
+    expect(selected.borderWidth).toBeGreaterThan(inactive.borderWidth);
+    expect(selected.borderColor).not.toBe(inactive.borderColor);
+    expect(vault.backgroundColor).not.toBe(inactive.backgroundColor);
+    for (const card of [inactive, vault]) {
+      expect(card.borderWidth).toBeGreaterThanOrEqual(1);
+      expect(card.borderColor).not.toBe(card.backgroundColor);
+      expect(card.borderColor).not.toBe(theme.colors.background);
+    }
+  });
+
   it('groups the cards under their wallet, queries only payment addresses and opens the exact vault', async () => {
     const first = account('First');
     const second = account('Second', 'pq');
@@ -481,6 +506,107 @@ describe('MultiVault side menu', () => {
     fireEvent(screen.getByTestId('VaultAddressModal'), 'requestClose');
     expect(screen.queryByTestId('VaultAddressModal')).toBeNull();
     expect(mockNavigation.goBack).not.toHaveBeenCalled();
+  });
+
+  describe('payment request from the vault overview', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each(['approve', 'announce'] as const)('reviews and publishes a single %s transaction, then explains the next step', async kind => {
+      const wallet = account('Alice');
+      wallet.multiVaults = [treasury];
+      mockStorage.wallets = [wallet];
+      mockRoute.params = { walletID: wallet.getID(), vaultID: group.id };
+      jest.spyOn(wallet, 'weOwnAddress').mockImplementation(address => address === destinations[0]);
+      const plan: ballots.Ballot = {
+        vault: group.id,
+        hash: 'd'.repeat(64),
+        roles,
+        open: true,
+        T: 576,
+        points: [],
+        action: { kind: 'payment', to: destinations[2], amount: '100000000' },
+      };
+      const review = {
+        plan,
+        rule: group.pay,
+        voters: roles.map((asset, i) => ({ coin: { asset }, holder: destinations[i] })),
+        unavailable: [],
+        nextHolders: [],
+        assetInput: 0n,
+        burn: 0n,
+        tx: { fee: 100n, change: 10000n },
+      } as unknown as ballots.BallotReview;
+      const create = jest.spyOn(ballots, 'createBallot').mockResolvedValue(review);
+      const inspect = jest.spyOn(ballots, 'inspectBallot').mockResolvedValue(review);
+      const prepare = jest.spyOn(ballots, 'prepareVote').mockImplementation(
+        async (_chain, _v, _wallet, intent) =>
+          ({
+            intent,
+            holder: destinations[0],
+            destination: intent.kind === 'announce' ? destinations[0] : 'lock-address',
+            nextHolders: [],
+            change: destinations[0],
+            tx: { fee: 125n, change: 1000n },
+          }) as unknown as ballots.VoteReview,
+      );
+      const sign = jest
+        .spyOn(ballots, 'signVote')
+        .mockResolvedValue({ hex: 'signed', txid: 'c'.repeat(64) } as Awaited<ReturnType<typeof ballots.signVote>>);
+      mockPublish.mockResolvedValue('c'.repeat(64));
+      await showWithTheme(<MultiVault />);
+      await act(async () => press(labels.pay));
+      expect(mockLookup).toHaveBeenCalledWith(group);
+      change(labels.to, destinations[2]);
+      change(labels.amount + ' · XNA', '1');
+      press(labels.onChain);
+      await act(async () => press(kind === 'approve' ? labels.reviewVote : labels.reviewOnly));
+      expect(create).toHaveBeenCalledWith(expect.anything(), group, plan.action, 144);
+      expect(prepare).toHaveBeenCalledWith(expect.anything(), group, wallet, { kind, role: roles[0], plan });
+      const submit = () => fireEvent.press(screen.getByTestId('VaultPublicSubmit'));
+      submit();
+      expect(sign).not.toHaveBeenCalled();
+      expect(mockPublish).not.toHaveBeenCalled();
+      expect(screen.getByText(kind === 'approve' ? labels.lockWarning : labels.noVoteYet)).toBeTruthy();
+      press(labels.confirmPublic);
+      await act(async () => {
+        submit();
+      });
+      expect(sign).toHaveBeenCalledTimes(1);
+      expect(mockPublish).toHaveBeenCalledWith('signed');
+      expect(screen.getByText(kind === 'approve' ? labels.voteIncluded : labels.announceSent)).toBeTruthy();
+      if (kind === 'announce') {
+        expect(screen.getByText(labels.askLater)).toBeTruthy();
+        mockConfirmed.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        await act(async () => press(labels.reviewMine));
+        expect(mockConfirmed).toHaveBeenCalledWith('c'.repeat(64));
+        expect(screen.getByText(labels.waitingAnnouncement)).toBeTruthy();
+        expect(prepare).toHaveBeenCalledTimes(1);
+        await act(async () => press(labels.reviewMine));
+        expect(inspect).toHaveBeenCalledWith(expect.anything(), group, plan);
+        expect(prepare).toHaveBeenLastCalledWith(expect.anything(), group, wallet, { kind: 'approve', role: roles[0], plan });
+        expect(within(screen.getByTestId('VaultPublicSubmit')).getByText(labels.approveVote)).toBeTruthy();
+        submit();
+        expect(sign).toHaveBeenCalledTimes(1);
+      } else {
+        expect(screen.queryByText(labels.reviewMine)).toBeNull();
+        expect(screen.getByText(labels.votePending)).toBeTruthy();
+        const quorum = roles.slice(0, 2).map((role, i) => ({ role, plan, back: destinations[i] }));
+        jest.spyOn(ballots, 'scanBallots').mockResolvedValue({
+          height: 434,
+          pending: [plan],
+          votes: quorum,
+          index: true,
+          partial: false,
+        } as ballots.BallotInbox);
+        await act(async () => press(labels.refreshVotes));
+        expect(screen.getByText(labels.voteRecorded)).toBeTruthy();
+        expect(screen.getByText(labels.reviewExecution)).toBeTruthy();
+        expect(screen.queryByText(labels.reviewMine)).toBeNull();
+        press(labels.later);
+        expect(screen.queryByText(labels.voteRecorded)).toBeNull();
+      }
+      expect(mockPublish).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('checks roles before displaying a payment QR and separates reserve and descriptor QR payloads', async () => {
@@ -686,11 +812,18 @@ describe('MultiVault coordination', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     unmount();
   });
+  function editorAccount() {
+    const wallet = account('Alice');
+    jest.spyOn(wallet, 'weOwnAddress').mockImplementation(address => address === 'wallet-address');
+    const role = { address: 'wallet-address', asset: 'ALICE!', amount: 100000000n, txid: 'f'.repeat(64), vout: 0, previousTx: '' };
+    return { wallet, role };
+  }
   it('lets a 2 of 3 payment reach review without picking either signer in both modes', async () => {
     const accept = jest.fn();
     const group = createVault({ roles: [...owners, 'CARL!'], payments: 2 });
-    const snapshot = { roles: [], unavailable: ['BOB!'], assets: {}, funds: 200000000n, rootMatches: true };
-    await showWithTheme(<Editor run={fn => fn()} v={group} kind="payment" state={snapshot} accept={accept} />);
+    const { wallet, role } = editorAccount();
+    const snapshot = { roles: [role], unavailable: ['BOB!'], assets: {}, funds: 200000000n, rootMatches: true };
+    await showWithTheme(<Editor wallet={wallet} run={fn => fn()} v={group} kind="payment" state={snapshot} accept={accept} />);
     expect(screen.getByText(labels.requiredApprovals + ' · 2 / 3')).toBeTruthy();
     expect(screen.getByText(labels.anyJoint)).toBeTruthy();
     change(labels.to, dest);
@@ -699,10 +832,43 @@ describe('MultiVault coordination', () => {
     expect(accept).toHaveBeenLastCalledWith(action, undefined);
     press(labels.onChain);
     expect(screen.getByText(labels.anyVote)).toBeTruthy();
-    press(labels.review);
-    expect(accept).toHaveBeenLastCalledWith(action, 144);
+    expect(screen.getByText(labels.askVote)).toBeTruthy();
+    press(labels.reviewVote);
+    expect(accept).toHaveBeenLastCalledWith(action, { kind: 'approve', role: 'ALICE!', blocks: 144 });
+    press(labels.reviewOnly);
+    expect(accept).toHaveBeenLastCalledWith(action, { kind: 'announce', role: 'ALICE!', blocks: 144 });
   });
-  it.each([1, 2])('keeps %i availability responses separate from the final signature and broadcast controls', async count => {
+  it.each([0, 2])('only offers eligible local roles for a public request with %i local roles', async count => {
+    const { wallet, role } = editorAccount();
+    jest.mocked(wallet.weOwnAddress).mockImplementation(address => address.startsWith('mine'));
+    const snapshot = {
+      roles: owners.map((asset, i) => ({ ...role, asset, address: (i < count ? 'mine' : 'other') + i })),
+      unavailable: [],
+      assets: {},
+      funds: 200000000n,
+      rootMatches: true,
+    };
+    const accept = jest.fn();
+    await showWithTheme(<Editor wallet={wallet} run={fn => fn()} v={v} kind="payment" state={snapshot} accept={accept} />);
+    change(labels.to, dest);
+    change(labels.amount + ' · XNA', '1');
+    press(labels.onChain);
+    if (!count) {
+      expect(screen.getByText(labels.noPublicRole)).toBeTruthy();
+      expect(screen.queryByText(labels.reviewVote)).toBeNull();
+      press(labels.direct);
+      press(labels.review);
+      expect(accept).toHaveBeenLastCalledWith(action, undefined);
+    } else {
+      press(labels.reviewVote);
+      expect(accept).not.toHaveBeenCalled();
+      press(owners[1]);
+      press(labels.reviewVote);
+      expect(accept).toHaveBeenLastCalledWith(action, { kind: 'approve', role: owners[1], blocks: 144 });
+    }
+  });
+
+  it.each([0, 1, 2])('keeps %i availability responses separate from the final signature and broadcast controls', async count => {
     const wallet = account('Responder');
     const group = createVault({ roles: [...owners, 'CARL!'], payments: 2 });
     const participants = group.pay.roles.map((asset, i) => ({
@@ -729,8 +895,9 @@ describe('MultiVault coordination', () => {
       offset: 1,
       nextHolders: [],
     };
-    const record = { label: 'Group', code: group.code, proposals: [p] };
+    const record = { label: 'Group', code: group.code, proposals: count ? [p] : [] };
     const run = jest.fn();
+    const keep = jest.fn();
     await showWithTheme(
       <ReviewPanel
         v={group}
@@ -740,14 +907,32 @@ describe('MultiVault coordination', () => {
         signers={[wallet]}
         run={run}
         open={jest.fn()}
-        keep={jest.fn()}
+        keep={keep}
         done={jest.fn()}
       />,
     );
     expect(screen.getByText(labels.available + ' · ' + count + ' / 2')).toBeTruthy();
     expect(screen.queryByText(labels.send)).toBeNull();
     expect(screen.queryByText(labels.sign)).toBeNull();
-    if (count === 1) {
+    if (count === 0) {
+      expect(screen.getByText(labels.askAvailable)).toBeTruthy();
+      expect(screen.getByText(labels.saveOnly)).toBeTruthy();
+      press(labels.saveOffer);
+      expect(run).not.toHaveBeenCalled();
+      press(labels.confirmAvailable);
+      press(labels.saveOffer);
+      const replied = { ...p, availability: [null, null, { point: proposal.points[2], signature: 'reply' }] };
+      const offer = jest.spyOn(proposals, 'offerToSign').mockResolvedValue(replied);
+      try {
+        await act(async () => {
+          await run.mock.calls[0][0]();
+        });
+        expect(offer).toHaveBeenCalledTimes(1);
+        expect(keep).toHaveBeenCalledWith(replied);
+      } finally {
+        offer.mockRestore();
+      }
+    } else if (count === 1) {
       expect(screen.queryByText(labels.prepareJoint)).toBeNull();
       press(labels.offer);
       expect(run).not.toHaveBeenCalled();
@@ -762,8 +947,9 @@ describe('MultiVault coordination', () => {
 
   it('keeps joint signing as the default and explicitly selects a public expiry', async () => {
     const accept = jest.fn();
-    const snapshot = { roles: [], unavailable: [], assets: {}, funds: 200000000n, rootMatches: true };
-    await showWithTheme(<Editor run={fn => fn()} v={v} kind="payment" state={snapshot} accept={accept} />);
+    const { wallet, role } = editorAccount();
+    const snapshot = { roles: [role], unavailable: [], assets: {}, funds: 200000000n, rootMatches: true };
+    await showWithTheme(<Editor wallet={wallet} run={fn => fn()} v={v} kind="payment" state={snapshot} accept={accept} />);
     change(labels.to, dest);
     change(labels.amount + ' · XNA', '1');
     press(labels.review);
@@ -771,11 +957,12 @@ describe('MultiVault coordination', () => {
     press(labels.onChain);
     expect(screen.getByText(labels.publicWarning)).toBeTruthy();
     change(labels.voteBlocks, '1500');
-    press(labels.review);
+    press(labels.reviewVote);
+    press(labels.reviewOnly);
     expect(accept).toHaveBeenCalledTimes(1);
     change(labels.voteBlocks, '72');
-    press(labels.review);
-    expect(accept).toHaveBeenLastCalledWith(action, 72);
+    press(labels.reviewVote);
+    expect(accept).toHaveBeenLastCalledWith(action, { kind: 'approve', role: 'ALICE!', blocks: 72 });
   });
   it('only links a group served by the verified pool at the wallet chat address', async () => {
     const save = jest.fn();
@@ -789,6 +976,29 @@ describe('MultiVault coordination', () => {
     expect(save).toHaveBeenCalledWith({ ...record, chatToken: '&TEAM/VAULT' });
     expect(mockSend).not.toHaveBeenCalled();
   });
+  it('prompts the author about a missing signature after a DePIN send', async () => {
+    const { wallet, role } = editorAccount();
+    const review = { p: proposal, participants: [role], rule: v.pay, nextHolders: [] } as unknown as proposals.Review;
+    const record = { label: 'Team', code: v.code, proposals: [proposal], chatToken: '&TEAM/VAULT' };
+    const recheck = jest.spyOn(proposals, 'recheck').mockResolvedValue(review);
+    const sign = jest.spyOn(proposals, 'signProposal');
+    mockSend.mockClear();
+    try {
+      await showWithTheme(
+        <VaultChat v={v} wallet={wallet} record={record} run={fn => fn()} review={review} save={jest.fn()} open={jest.fn()} />,
+      );
+      press(labels.confirmChat + ' · ' + record.chatToken);
+      await act(async () => press(labels.shareChat));
+      expect(mockSend).toHaveBeenCalled();
+      expect(screen.getByText(labels.chatUnsigned)).toBeTruthy();
+      expect(sign).not.toHaveBeenCalled();
+    } finally {
+      recheck.mockRestore();
+      sign.mockRestore();
+      mockSend.mockClear();
+    }
+  });
+
   it('shows received messages for review without automatically saving, signing or broadcasting', async () => {
     const open = jest.fn();
     const save = jest.fn();

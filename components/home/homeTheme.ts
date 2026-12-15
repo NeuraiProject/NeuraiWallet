@@ -33,6 +33,12 @@ export interface HomePalette {
   accentText: string;
   /** Tinted circle behind tile icons. */
   accentSoft: string;
+  /** Outlines and nested vaults in the wallet drawer. */
+  outline: string;
+  vaultBg: string;
+  vaultLine: string;
+  vaultTint: string;
+  vaultInk: string;
   /** Selected wallet card in the side panel. */
   selectedBg: string;
   incoming: string;
@@ -56,6 +62,11 @@ export function useHomePalette(): HomePalette {
       onAccent: '#ffffff',
       accentText: dark ? '#fb923c' : '#c2410c',
       accentSoft: dark ? 'rgba(249, 115, 22, 0.16)' : '#fff1e6',
+      outline: dark ? '#788ba3' : '#7b8ba1',
+      vaultBg: dark ? '#29243e' : '#f7f4ff',
+      vaultLine: dark ? '#9a88c8' : '#8c77b5',
+      vaultTint: dark ? '#453662' : '#e8dffd',
+      vaultInk: dark ? '#e2d3ff' : '#57368c',
       selectedBg: dark ? 'rgba(249, 115, 22, 0.12)' : '#fff7ed',
       incoming: dark ? '#4ade80' : '#047857',
       pending: dark ? '#fbbf24' : '#b45309',

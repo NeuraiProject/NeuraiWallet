@@ -21,6 +21,7 @@ import {
 } from '../../../blue_modules/neurai/multivault/proposals';
 import { Block, Btn, Info, Title, money, ratio, short, Field, Option, TransferCode, type Run } from './UI';
 import { Summary } from './VaultOverview';
+import { VaultParticipants } from './VaultHoldings';
 import loc from '../../../loc';
 
 export function actionName(kind: Action['kind']) {
@@ -38,8 +39,11 @@ export function actionName(kind: Action['kind']) {
   }
 }
 
+export type VoteChoice = { role: string; kind: 'approve' | 'announce'; blocks: number };
+
 export function Editor({
   v,
+  wallet,
   state,
   run,
   accept,
@@ -48,8 +52,9 @@ export function Editor({
 }: {
   v: Vault;
   state: Snapshot;
+  wallet: TWallet;
   run: Run;
-  accept: (a: Action, blocks?: number) => Promise<void>;
+  accept: (a: Action, choice?: VoteChoice) => Promise<void>;
   kind: Action['kind'];
   next?: Vault;
 }) {
@@ -62,8 +67,18 @@ export function Editor({
   const assets = Object.keys(state.assets).filter(x => !x.endsWith('!') && !x.startsWith('&'));
   const [publicMode, setPublicMode] = useState(false);
   const [blocks, setBlocks] = useState('144');
-  function submit() {
-    const submitAction = (a: Action) => accept(a, publicMode ? Number(blocks) : undefined);
+  const mine = state.roles.filter(coin => rule.roles.includes(coin.asset) && wallet.weOwnAddress(coin.address));
+  const [picked, pick] = useState('');
+  const ownRole = mine.length === 1 ? mine[0].asset : picked;
+  const needsCheck = kind === 'payment' && (!state.rootMatches || new Set(state.roles.map(c => c.address)).size !== state.roles.length);
+  const [checked, confirm] = useState(false);
+  const disabled =
+    (needsCheck && !checked) ||
+    available < rule.required ||
+    (kind === 'asset' && !name) ||
+    (publicMode && (!ownRole || Number(blocks) < MIN_VOTE_BLOCKS || Number(blocks) > MAX_VOTE_BLOCKS));
+  function submit(vote?: VoteChoice['kind']) {
+    const submitAction = (a: Action) => accept(a, vote ? { role: ownRole, kind: vote, blocks: Number(blocks) } : undefined);
     if (kind === 'migrate') return submitAction({ kind, next: next!.code });
     if (kind === 'issue') return submitAction({ kind, to: dest, name: v.root + '/' + name });
     const raw = xnaToSats(amountFromInput(amount.replace(',', '.'))).toString();
@@ -73,6 +88,7 @@ export function Editor({
   }
   return (
     <>
+      {needsCheck && <VaultParticipants {...{ wallet, state, checked, confirm }} />}
       <Block>
         <Title>{actionName(kind)}</Title>
         <Info emphasis>{money(admin ? (state.reserve ?? state.funds) : state.funds)}</Info>
@@ -132,22 +148,47 @@ export function Editor({
         <Title>{loc.multivault.coordination}</Title>
         <Option title={loc.multivault.direct} on={!publicMode} select={() => setPublicMode(false)} />
         <Option title={loc.multivault.onChain} on={publicMode} select={() => setPublicMode(true)} />
-        {publicMode && (
+        {publicMode ? (
           <>
             <Info warn>{loc.multivault.publicWarning}</Info>
             <Field title={loc.multivault.voteBlocks} value={blocks} set={x => setBlocks(x.replace(/[^0-9]/g, '').slice(0, 4))} amount />
+            {mine.length === 0 ? (
+              <Info warn>{loc.multivault.noPublicRole}</Info>
+            ) : (
+              <>
+                <Title>{loc.multivault.askVote}</Title>
+                <Info>{loc.multivault.oneTx}</Info>
+                {mine.length > 1 ? (
+                  <>
+                    <Info emphasis>{loc.multivault.chooseOwn}</Info>
+                    {mine.map(c => (
+                      <Option key={c.asset} title={c.asset} sub={c.address} on={ownRole === c.asset} select={() => pick(c.asset)} />
+                    ))}
+                  </>
+                ) : (
+                  <Info emphasis>
+                    {loc.multivault.mine} · {ownRole}
+                  </Info>
+                )}
+                <Btn
+                  id="VaultReviewWithVote"
+                  primary
+                  title={loc.multivault.reviewVote}
+                  disabled={disabled}
+                  onPress={() => run(() => submit('approve'))}
+                />
+                <Btn
+                  id="VaultReviewOnly"
+                  title={loc.multivault.reviewOnly}
+                  disabled={disabled}
+                  onPress={() => run(() => submit('announce'))}
+                />
+              </>
+            )}
           </>
+        ) : (
+          <Btn title={loc.multivault.review} primary disabled={disabled} onPress={() => run(() => submit())} />
         )}
-        <Btn
-          title={loc.multivault.review}
-          primary
-          disabled={
-            (publicMode && (Number(blocks) < MIN_VOTE_BLOCKS || Number(blocks) > MAX_VOTE_BLOCKS)) ||
-            available < rule.required ||
-            (kind === 'asset' && !name)
-          }
-          onPress={() => run(submit)}
-        />
       </Block>
     </>
   );
@@ -178,14 +219,12 @@ export function ActionSummary({
   review: Pick<Review, 'assetInput' | 'burn' | 'nextHolders' | 'fee' | 'change' | 'rule'>;
 }) {
   const { rule, fee, change } = review;
+  const [details, toggleDetails] = useState(false);
   const next = a.kind === 'migrate' ? parseVault(a.next) : undefined;
   return (
     <>
       <Block>
         <Title>{actionName(a.kind)}</Title>
-        <Info>
-          {loc.multivault.from} · {rule.address}
-        </Info>
         {a.kind === 'migrate' ? (
           <Info warn>{loc.multivault.migrateWarning}</Info>
         ) : (
@@ -218,7 +257,10 @@ export function ActionSummary({
         )}
         {request && <Info emphasis>{loc.multivault.estimate}</Info>}
         <Info>
-          {loc.multivault.change} · {money(change)} → {rule.address}
+          {loc.multivault.from} · {rule.address}
+        </Info>
+        <Info>
+          {loc.multivault.change} · {money(change)} → {short(rule.address)}
         </Info>
         <Info>
           {loc.multivault.fee} · {money(fee)}
@@ -227,9 +269,17 @@ export function ActionSummary({
           {loc.multivault.spent} · {money(fee + review.burn + (a.kind === 'payment' || a.kind === 'reserve' ? BigInt(a.amount) : 0n))}
         </Info>
         {!onChain && <Info>{loc.multivault.personal} · 0 XNA</Info>}
-        <Info>
-          {request || onChain ? loc.multivault.requestId : loc.multivault.proposalId} · {id}
-        </Info>
+        <Btn title={details ? loc.multivault.hideDetails : loc.multivault.details} onPress={() => toggleDetails(!details)} />
+        {details && (
+          <>
+            <Info>
+              {request || onChain ? loc.multivault.requestId : loc.multivault.proposalId} · {id}
+            </Info>
+            <Info>
+              {loc.multivault.change} · {money(change)} → {rule.address}
+            </Info>
+          </>
+        )}
       </Block>
       {next && (
         <>
@@ -285,6 +335,22 @@ export function ReviewPanel({
   const complete = count >= review.rule.required;
   const responded = (asset: string, i: number) => !!(p.availability ? p.availability[review.rule.roles.indexOf(asset)] : p.signatures[i]);
   const mine = participants.filter((c, i) => !responded(c.asset, i) && signer?.weOwnAddress(c.address));
+  const answered = saved && participants.some((c, i) => responded(c.asset, i) && signer?.weOwnAddress(c.address));
+  const pendingMine = !complete && mine.length > 0;
+  const signTitle = request
+    ? saved
+      ? loc.multivault.offer
+      : loc.multivault.saveOffer
+    : saved
+      ? loc.multivault.sign
+      : loc.multivault.signSave;
+  const saveTitle = pendingMine
+    ? request
+      ? loc.multivault.saveOnly
+      : loc.multivault.saveUnsigned
+    : request
+      ? loc.multivault.saveRequest
+      : loc.multivault.saveProposal;
   const sign = async () => {
     if (!signer || !mine.length || !agree || !(await requireUnlock())) return;
     const chain = await connectVault(wallet.getBackend());
@@ -294,7 +360,7 @@ export function ReviewPanel({
     setAgree(false);
   };
   const send = async () => {
-    if (!complete || !agree || !(await requireUnlock())) return;
+    if (!saved || request || !complete || !agree || !(await requireUnlock())) return;
     const chain = await connectVault(wallet.getBackend());
     const tx = await finalizeProposal(chain, v, p, review.nextHolders);
     await done(p, await chain.publish(tx.hex));
@@ -312,69 +378,80 @@ export function ReviewPanel({
             {responded(c.asset, i) ? '✓' : '○'} {c.asset} → {c.address}
           </Info>
         ))}
-        {!saved ? (
-          <Btn title={request ? loc.multivault.saveRequest : loc.multivault.saveProposal} primary onPress={() => run(() => keep(p))} />
-        ) : (
+        {pendingMine && <Title>{request ? loc.multivault.askAvailable : loc.multivault.askSign}</Title>}
+        {!complete && (
           <>
-            {!complete && (
-              <>
-                <Info>
-                  {loc.multivault.signWith} · {signer?.getLabel()} · {short(chosen)}
-                </Info>
-                {signers.length > 1 && (
-                  <Btn
-                    title={choosing ? loc._.cancel : loc.multivault.otherSigner}
-                    onPress={() => {
-                      setAgree(false);
-                      setChoosing(!choosing);
-                    }}
-                  />
-                )}
-                {choosing &&
-                  signers.map(w => (
-                    <Option
-                      key={w.getID()}
-                      title={w.getLabel()}
-                      sub={short(w.getID())}
-                      on={chosen === w.getID()}
-                      select={() =>
-                        run(async () => {
-                          await w.getAddressesAsync();
-                          select(w.getID());
-                          setAgree(false);
-                          setChoosing(false);
-                        })
-                      }
-                    />
-                  ))}
-                <Info>{mine.length ? mine.map(c => c.asset).join(', ') : loc.multivault.noRole}</Info>
-              </>
-            )}
-            {request && complete && (
+            <Info>
+              {loc.multivault.signWith} · {signer?.getLabel()} · {short(chosen)}
+            </Info>
+            {signers.length > 1 && (
               <Btn
-                primary
-                title={loc.multivault.prepareJoint}
-                onPress={() => run(async () => open(await prepareJoint(await connectVault(wallet.getBackend()), v, review)))}
+                title={choosing ? loc._.cancel : loc.multivault.otherSigner}
+                onPress={() => {
+                  setAgree(false);
+                  setChoosing(!choosing);
+                }}
               />
             )}
-            {!choosing && ((complete && !request) || (!complete && mine.length > 0)) && (
-              <>
+            {choosing &&
+              signers.map(w => (
                 <Option
-                  title={complete ? loc.multivault.confirmSend : request ? loc.multivault.confirmAvailable : loc.multivault.confirmSign}
-                  multiple
-                  on={agree}
-                  select={() => setAgree(!agree)}
+                  key={w.getID()}
+                  title={w.getLabel()}
+                  sub={short(w.getID())}
+                  on={chosen === w.getID()}
+                  select={() =>
+                    run(async () => {
+                      await w.getAddressesAsync();
+                      select(w.getID());
+                      setAgree(false);
+                      setChoosing(false);
+                    })
+                  }
                 />
-                <Btn
-                  primary
-                  disabled={!agree}
-                  title={complete ? loc.multivault.send : request ? loc.multivault.offer : loc.multivault.sign}
-                  onPress={() => run(complete ? send : sign)}
-                />
-              </>
-            )}
-            <Btn title={request ? loc.multivault.shareRequest : loc.multivault.shareProposal} onPress={() => setShare(!share)} />
+              ))}
+            <Info emphasis={answered}>
+              {mine.length
+                ? mine.map(c => c.asset).join(', ')
+                : answered
+                  ? request
+                    ? loc.multivault.availableSent
+                    : loc.multivault.savedSignature
+                  : loc.multivault.noRole}
+            </Info>
           </>
+        )}
+        {saved && request && complete && (
+          <Btn
+            primary
+            title={loc.multivault.prepareJoint}
+            onPress={() => run(async () => open(await prepareJoint(await connectVault(wallet.getBackend()), v, review)))}
+          />
+        )}
+        {!choosing && ((saved && complete && !request) || pendingMine) && (
+          <>
+            <Option
+              title={complete ? loc.multivault.confirmSend : request ? loc.multivault.confirmAvailable : loc.multivault.confirmSign}
+              multiple
+              on={agree}
+              select={() => setAgree(!agree)}
+            />
+            <Btn primary disabled={!agree} title={complete ? loc.multivault.send : signTitle} onPress={() => run(complete ? send : sign)} />
+          </>
+        )}
+        {saved ? (
+          <Btn title={request ? loc.multivault.shareRequest : loc.multivault.shareProposal} onPress={() => setShare(!share)} />
+        ) : (
+          <Btn
+            title={saveTitle}
+            primary={!pendingMine}
+            onPress={() =>
+              run(() => {
+                setAgree(false);
+                return keep(p);
+              })
+            }
+          />
         )}
       </Block>
       {saved && share && <TransferCode value={encodeProposal(p)} run={run} />}

@@ -72,7 +72,7 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
   };
 
   return (
-    <View style={[styles.root, { backgroundColor: p.card, paddingTop: insets.top + 12, paddingBottom: insets.bottom + 16 }]}>
+    <View style={[styles.root, { backgroundColor: p.ground, paddingTop: insets.top + 8, paddingBottom: insets.bottom + 10 }]}>
       <View style={styles.header}>
         <View style={styles.brand}>
           <Image source={NEURAI_LOGO} style={styles.logo} resizeMode="contain" />
@@ -84,13 +84,13 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
           onPress={() => navigation.closeDrawer()}
           accessibilityRole="button"
           accessibilityLabel={loc.home.close}
-          style={({ pressed }) => [styles.close, { backgroundColor: p.ground }, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.close, { backgroundColor: p.card }, pressed && styles.pressed]}
         >
           <Icon name="close" type="material" size={20} color={p.ink} />
         </Pressable>
       </View>
 
-      <View style={[styles.segments, { backgroundColor: p.ground }]} accessibilityRole="tablist">
+      <View style={[styles.segments, { backgroundColor: p.card, borderColor: p.outline }]} accessibilityRole="tablist">
         {NETWORKS.map(n => {
           const active = n === view;
           return (
@@ -100,34 +100,34 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
               testID={`HomePanelNetwork-${n}`}
-              style={[styles.segment, active && [styles.segmentActive, { backgroundColor: p.card, shadowColor: p.shadow }]]}
+              style={[styles.segment, active && { backgroundColor: p.ink }]}
             >
-              <Text style={[styles.segmentText, { color: active ? p.ink : p.muted }]}>{networkLabel(n)}</Text>
-              <Text style={[styles.segmentCount, { color: p.muted }]}>{byNetwork[n].length}</Text>
+              <Text style={[styles.segmentText, { color: active ? p.card : p.muted }]}>{networkLabel(n)}</Text>
+              <Text style={[styles.segmentCount, { color: active ? p.card : p.muted }]}>{byNetwork[n].length}</Text>
             </Pressable>
           );
         })}
       </View>
 
       <View style={styles.total}>
-        <Text style={[styles.totalLabel, { color: p.mutedOnCard }]}>
+        <Text style={[styles.totalLabel, { color: p.muted }]}>
           {loc.formatString(loc.home.network_total, { network: networkLabel(view) })}
         </Text>
         <View style={styles.totalLine}>
           <Text style={[styles.totalAmount, { color: p.ink }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>
             {totalInt}
-            {totalDec ? <Text style={[styles.totalDecimals, { color: p.mutedOnCard }]}>{totalDec}</Text> : null}
+            {totalDec ? <Text style={[styles.totalDecimals, { color: p.muted }]}>{totalDec}</Text> : null}
           </Text>
           <Text style={[styles.totalUnit, { color: p.ink }]}>XNA</Text>
         </View>
         {view === 'mainnet' && (
-          <Text style={[styles.totalFiat, { color: p.mutedOnCard }]}>≈ {formatBalance(total, XnaUnit.LOCAL_CURRENCY, true)}</Text>
+          <Text style={[styles.totalFiat, { color: p.muted }]}>≈ {formatBalance(total, XnaUnit.LOCAL_CURRENCY, true)}</Text>
         )}
       </View>
 
       <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
         {list.length === 0 && (
-          <Text style={[styles.empty, { color: p.mutedOnCard }]}>
+          <Text style={[styles.empty, { color: p.muted }]}>
             {loc.formatString(loc.home.no_wallets_on_network, { network: networkLabel(view) })}
           </Text>
         )}
@@ -136,7 +136,7 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
           // Short (9,499 · 15.3k · 12.3M), on the second line: the name keeps the whole first line.
           const balance = w.hideBalance ? '••••' : formatCompactXna(w.getBalance() ?? 0n);
           return (
-            <React.Fragment key={w.getID()}>
+            <View key={w.getID()}>
               <Pressable
                 onPress={() => pick(w)}
                 accessibilityRole="button"
@@ -145,22 +145,32 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
                 testID={`HomePanelWallet-${w.getLabel()}`}
                 style={({ pressed }) => [
                   styles.walletCard,
-                  { backgroundColor: selected ? p.selectedBg : p.ground, borderColor: selected ? p.accent : p.ground },
+                  { backgroundColor: selected ? p.selectedBg : p.card, borderColor: selected ? p.accent : p.outline },
+                  selected && styles.selected,
                   pressed && styles.pressed,
                 ]}
               >
-                <View style={[styles.walletIcon, { backgroundColor: selected ? p.accent : p.card }]}>
+                <View style={[styles.walletIcon, { backgroundColor: selected ? p.accent : p.ground }]}>
                   <Icon name={walletKindIcon(w)} type="material" size={20} color={selected ? p.onAccent : p.ink} />
                 </View>
                 <View style={styles.walletTexts}>
-                  <Text style={[styles.walletName, { color: p.ink }]} numberOfLines={1}>
-                    {w.getLabel()}
-                  </Text>
+                  <View style={styles.nameLine}>
+                    <Text style={[styles.walletName, { color: p.ink }]} numberOfLines={1}>
+                      {w.getLabel()}
+                    </Text>
+                    {selected && <Icon name="check-circle" type="material" size={18} color={p.accentText} />}
+                  </View>
                   <View style={styles.walletLine}>
                     <Text style={[styles.walletKind, { color: p.muted }]} numberOfLines={1}>
                       {walletKindLabel(w)}
                     </Text>
-                    <Text style={[styles.walletAmount, { color: p.ink }]} numberOfLines={1} testID={`HomePanelBalance-${w.getLabel()}`}>
+                    <Text
+                      style={[styles.walletAmount, { color: p.ink }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
+                      testID={`HomePanelBalance-${w.getLabel()}`}
+                    >
                       {balance}
                       <Text style={[styles.walletUnit, { color: p.muted }]}> XNA</Text>
                     </Text>
@@ -168,7 +178,7 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
                 </View>
               </Pressable>
               <VaultCards wallet={w} active={drawerStatus === 'open'} />
-            </React.Fragment>
+            </View>
           );
         })}
       </ScrollView>
@@ -178,7 +188,7 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
           onPress={addWallet}
           accessibilityRole="button"
           testID="HomePanelAddWallet"
-          style={({ pressed }) => [styles.add, { borderColor: p.muted }, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.add, { backgroundColor: p.card, borderColor: p.outline }, pressed && styles.pressed]}
         >
           <Icon name="add" type="material" size={20} color={p.ink} />
           <Text style={[styles.addText, { color: p.ink }]}>{loc.home.add_wallet}</Text>
@@ -189,7 +199,7 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
           testID="HomePanelManageWallets"
           style={({ pressed }) => [styles.manage, pressed && styles.pressed]}
         >
-          <Text style={[styles.manageText, { color: p.mutedOnCard }]}>{loc.home.manage_wallets}</Text>
+          <Text style={[styles.manageText, { color: p.muted }]}>{loc.home.manage_wallets}</Text>
         </Pressable>
       </View>
     </View>
@@ -197,16 +207,15 @@ const HomeWalletsPanel: React.FC<DrawerContentComponentProps> = ({ navigation })
 };
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 16, rowGap: 16 },
+  root: { flex: 1, paddingHorizontal: 16, rowGap: 12 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   brand: { flexDirection: 'row', alignItems: 'center', columnGap: 10 },
   logo: { width: 32, height: 32 },
   title: { fontSize: 22, fontWeight: '700' },
   close: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.6 },
-  segments: { flexDirection: 'row', padding: 4, borderRadius: 16, columnGap: 4 },
+  segments: { flexDirection: 'row', padding: 3, borderRadius: 16, borderWidth: 1, columnGap: 4 },
   segment: { flex: 1, height: 44, borderRadius: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', columnGap: 6 },
-  segmentActive: { shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.12, shadowRadius: 3, elevation: 2 },
   segmentText: { fontSize: 14, fontWeight: '600' },
   segmentCount: { fontSize: 12, fontWeight: '500' },
   total: { paddingHorizontal: 4, rowGap: 2 },
@@ -217,22 +226,31 @@ const styles = StyleSheet.create({
   totalUnit: { fontSize: 16, fontWeight: '700' },
   totalFiat: { fontSize: 13 },
   list: { flex: 1 },
-  listContent: { rowGap: 8, paddingBottom: 8 },
+  listContent: { rowGap: 12, paddingBottom: 6 },
   empty: { fontSize: 14, textAlign: 'center', paddingVertical: 24 },
-  walletCard: { flexDirection: 'row', alignItems: 'center', columnGap: 12, padding: 12, borderRadius: 20, borderWidth: 2 },
+  walletCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    columnGap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  selected: { borderWidth: 2, paddingHorizontal: 11, paddingVertical: 9 },
+  nameLine: { flexDirection: 'row', alignItems: 'center', columnGap: 6 },
   walletIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   walletTexts: { flex: 1, rowGap: 2 },
-  walletName: { fontSize: 15, fontWeight: '600' },
+  walletName: { flex: 1, fontSize: 16, fontWeight: '700' },
   walletLine: { flexDirection: 'row', alignItems: 'baseline', columnGap: 8 },
   walletKind: { flex: 1, fontSize: 12 },
-  walletAmount: { fontSize: 14, fontWeight: '700' },
+  walletAmount: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
   walletUnit: { fontSize: 12, fontWeight: '500' },
   footer: { rowGap: 4 },
   add: {
-    height: 52,
-    borderRadius: 18,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
+    minHeight: 48,
+    borderRadius: 14,
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

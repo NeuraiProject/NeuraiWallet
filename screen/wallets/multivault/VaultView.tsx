@@ -20,8 +20,8 @@ import {
 import { Block, Btn, Info, Title, short, ImportCode, TransferCode, useStartAtTop, type Run } from './UI';
 import { Setup } from './Setup';
 import { actionName, Editor, makeProposal, ReviewPanel, progressLabel } from './Proposals';
-import { createBallot, type BallotReview } from '../../../blue_modules/neurai/multivault/ballots';
-import { PublicInbox, PublicReview, type PublicPage } from './Ballots';
+import { createBallot } from '../../../blue_modules/neurai/multivault/ballots';
+import { PublicInbox, PublicReview, PublicReceipt, reviewVote, type PublicPage, type PublicResult, type VoteReceipt } from './Ballots';
 import { VaultChat } from './VaultChat';
 import { VaultHeader, VaultRules, VaultTabs, RemoveVault, type VaultTab } from './VaultOverview';
 import { VaultParticipants, VaultBalance } from './VaultHoldings';
@@ -51,6 +51,7 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
   const [sharing, setSharing] = useState<'vault' | 'funds' | 'reserve'>();
   const [importing, setImporting] = useState(false);
   const [checked, confirm] = useState(false);
+  const [receipt, setReceipt] = useState<VoteReceipt>();
   const [message, setMessage] = useState('');
   const subpage = !!(page || review || kind || importing || sharing);
   const activity = useVaultActivity(wallet, { enabled: !record.formation && !subpage, openCode: v.code });
@@ -62,6 +63,11 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
     const chain = await connectVault(wallet.getBackend());
     await wallet.getAddressesAsync();
     setState(await snapshot(chain, v));
+  };
+  const startPayment = async () => {
+    setMessage('');
+    await refresh();
+    choose('payment');
   };
   const open = async (p: Proposal) => {
     const chain = await connectVault(wallet.getBackend());
@@ -90,17 +96,28 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
     setBackToVault(() => reset);
     return () => setBackToVault(undefined);
   }, [subpage, setBackToVault, reset]);
-  const finish = async (txid: string, action?: Action, proposalId?: string) => {
+  const finish = async (txid: string, action?: Action, proposalId?: string, notice?: VoteReceipt) => {
     const extra =
       action?.kind === 'migrate' ? { code: action.next, label: record.label + ' · ' + loc.multivault.updated, proposals: [] } : undefined;
-    await save({ ...record, proposals: record.proposals.filter(x => x.txid !== proposalId), lastTx: txid }, extra);
-    setMessage(action ? loc.multivault.broadcast : loc.multivault.voteSent);
-    reset();
-    setState(undefined);
-    confirm(false);
+    // The network has already accepted the transaction. Even if local storage
+    // fails, leave the signing screen and report what was actually sent.
+    try {
+      await save({ ...record, proposals: record.proposals.filter(x => x.txid !== proposalId), lastTx: txid }, extra);
+    } finally {
+      const showReceipt = notice && notice.intent.kind !== 'recover';
+      setReceipt(showReceipt ? notice : undefined);
+      setMessage(showReceipt ? '' : action ? loc.multivault.broadcast : loc.multivault.returned);
+      if (notice) select('proposals');
+      reset();
+      setState(undefined);
+      confirm(false);
+    }
   };
   const done = (p: Proposal, txid: string) => finish(txid, p.action, p.txid);
-  const sentPublic = (txid: string, executed?: BallotReview) => finish(txid, executed?.plan.action);
+  const sentPublic = (txid: string, result: PublicResult) =>
+    result.kind === 'execute'
+      ? finish(txid, result.review.plan.action)
+      : finish(txid, undefined, undefined, { txid, intent: result.intent, draft: result.draft });
   const erase = (proposal?: Proposal) =>
     Alert.alert(loc.multivault.remove, proposal ? loc.multivault.stillValid : loc.multivault.forgetWarning, [
       { text: loc._.cancel, style: 'cancel' },
@@ -150,12 +167,13 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
     return (
       <>
         <Editor
-          {...{ v, state, run, kind, next }}
-          accept={async (a, blocks) => {
-            if (blocks !== undefined) {
+          {...{ v, state, wallet, run, kind, next }}
+          accept={async (a, choice) => {
+            if (choice) {
               const chain = await connectVault(wallet.getBackend());
-              const created = await createBallot(chain, v, a, blocks);
-              show({ review: created, draft: true });
+              const created = await createBallot(chain, v, a, choice.blocks);
+              const prepared = await reviewVote(chain, v, wallet, created, choice.role, choice.kind);
+              show({ review: created, draft: true, prepared });
               return;
             }
             const result = await makeProposal(wallet, v, a);
@@ -195,6 +213,8 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
     );
 
   const inbox = activity.results.get(v.code);
+  const publicFirst = !!receipt || !record.proposals.length;
+  const publicInbox = <PublicInbox {...{ wallet, v, run, activity }} open={show} />;
   const pending = record.proposals.length + (inbox?.pending.length ?? 0) + (record.chatToken ? chatCount : 0);
   return (
     <>
@@ -212,6 +232,7 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
       {!!message && <Info emphasis>{message}</Info>}
       {tab === 'overview' && (
         <>
+          <Btn id="VaultProposePayment" primary title={actionName('payment')} onPress={() => run(startPayment)} />
           <VaultRules v={v} />
           <VaultBalance state={state} hidden={!!wallet.hideBalance} refresh={() => run(refresh)} />
           {participants}
@@ -219,8 +240,7 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
             <>
               <SettingsCard>
                 {canReceive && <SettingsRow icon="qr-code-2" title={loc.multivault.receive} onPress={() => setSharing('funds')} />}
-                <SettingsRow icon="north-east" divider={canReceive} title={actionName('payment')} onPress={() => choose('payment')} />
-                <SettingsRow icon="layers" divider title={actionName('asset')} onPress={() => choose('asset')} />
+                <SettingsRow icon="layers" divider={canReceive} title={actionName('asset')} onPress={() => choose('asset')} />
               </SettingsCard>
               {v.admin && (state.rootMatches || state.reserve !== undefined) && (
                 <SettingsCard>
@@ -260,6 +280,10 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
       )}
       {tab === 'proposals' && (
         <>
+          {receipt && (
+            <PublicReceipt key={receipt.txid} {...{ receipt, inbox, run, v, wallet }} open={show} dismiss={() => setReceipt(undefined)} />
+          )}
+          {publicFirst && publicInbox}
           <Block>
             <Title>
               {loc.multivault.proposals} · {record.proposals.length}
@@ -275,7 +299,7 @@ export function VaultView({ record, wallet, run, save, remove, signers, setBackT
             ))}
             <Btn title={loc.multivault.importProposal} onPress={() => setImporting(true)} />
           </Block>
-          <PublicInbox {...{ wallet, v, run, activity }} open={show} />
+          {!publicFirst && publicInbox}
         </>
       )}
       <VaultChat {...{ v, wallet, record, save, run, open }} visible={tab === 'proposals'} onPending={setChatCount} />

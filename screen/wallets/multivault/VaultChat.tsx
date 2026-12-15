@@ -88,7 +88,14 @@ function ChatGroup({ v, wallet, record, save, run, open, review, close, visible,
     setSending(true);
     try {
       await sendChatParts(parts, progress.current, sendMessage, i => setStatus(loc.multivault.sending + ' · ' + ratio(i, parts.length)));
-      setStatus(loc.multivault.chatSent);
+      const { p, participants, rule } = checked;
+      const mine = participants.flatMap((coin, i) =>
+        wallet.weOwnAddress(coin.address) ? [p.availability ? p.availability[rule.roles.indexOf(coin.asset)] : p.signatures[i]] : [],
+      );
+      const outstanding = (p.availability ?? p.signatures).filter(Boolean).length < rule.required;
+      if (p.availability && mine.some(Boolean)) setStatus(loc.multivault.chatOffered);
+      else if (outstanding && mine.includes(null)) setStatus(p.availability ? loc.multivault.chatAvailable : loc.multivault.chatUnsigned);
+      else setStatus(loc.multivault.chatSent);
       confirm(false);
     } catch (e) {
       setStatus(loc.multivault.chatRetry);

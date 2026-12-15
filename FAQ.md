@@ -46,12 +46,11 @@ several testnet wallets on one phone.
    roles and addresses with one another before sending a small deposit to the
    payment address. A separate administration address needs its own XNA for fees
    and burns.
-5. After confirmation, open **Overview → Check roles and balances**. Verify the
-   participants and thresholds, then choose **Propose XNA payment**. Enter the
-   destination and amount. Any two of the three payment roles can approve.
-   Pick a coordination method and review the proposal. Each signature or vote
-   needs an explicit confirmation. Wait for the payment to confirm before
-   reusing the roles.
+5. After confirmation, open **Overview → Propose XNA payment**. The wallet checks
+   roles and balances as it opens the form. Enter the destination and amount,
+   then choose how to coordinate. Any two of the three payment roles can approve.
+   Review the participants, threshold, amounts and fees before confirming.
+   Wait for the payment to confirm before reusing the roles.
 
 In the side menu, select **Testnet** and tap the vault card below its wallet to
 resume issuance or open the vault's controls. The card shows the root or external
@@ -90,16 +89,18 @@ Older proposals retain their original signers and can still be completed.
 
 **Sign together** keeps the transaction off chain until the final broadcast.
 
-1. Save the availability request and share it by DePIN, QR or file. Any eligible
-   holder can choose **Confirm availability** and share the updated request.
-   This signs a message for the current role and request. It cannot authorize
-   spending. You can also switch to another local wallet to collect its reply.
+1. To volunteer when creating a request, choose **Save and confirm availability**.
+   To decide later, choose **Save without replying**. Share the saved request by
+   DePIN, QR or file. Any eligible holder can confirm availability and share the
+   updated request. This signs a message for the current role and request. It
+   cannot authorize spending. You can switch to another local wallet to collect
+   its reply.
 2. Open each reply in **Proposals** and save it to combine verified responses.
    Once enough holders respond, choose **Prepare transaction for signing**.
    If extra replies arrive, the app takes the required number in vault role
    order. Policies requiring every role go straight to transaction review.
-3. Review the exact amount, fee, change and owner returns. Save the transaction,
-   sign and share it with the other volunteers. Each signer checks the same
+3. Review the exact amount, fee, change and owner returns. You can sign and save
+   in one step or save unsigned. Share it with the volunteers. Each signer checks the same
    transaction. Import their signatures and confirm the final broadcast.
    Changing the signers at this point requires a new transaction and fresh
    signatures. For large PQ signatures, use the exported file.
@@ -118,12 +119,21 @@ delivery can be retried. Every eligible group recipient can read the proposal,
 including members without voting rights. Anyone who receives enough signatures
 can broadcast it. Hiding a message or unlinking a group does not revoke a signature.
 
-**Public blockchain vote** uses P2AH v1 vote locks. Set the expiry in blocks
-and use a wallet holding an eligible role. Publish a proposal by returning your
-owner to yourself with a NIP-048 message, or vote directly. Both methods publish
-the complete proposal on testnet and replace your owner outpoint. Existing
-signatures that spend that outpoint become invalid. Each participant needs their
-own XNA for network fees.
+**Public blockchain vote** uses P2AH v1 vote locks. Set the expiry in blocks.
+If the wallet holds multiple eligible roles, choose which one to use.
+
+- Choose **Review with my vote** and confirm **Publish and vote in favor** to
+  submit the proposal and your vote in one transaction. Your vote counts after
+  confirmation. There is no need to vote again with that role.
+- Choose **Review without voting** and confirm **Publish without voting** to
+  return the owner token to yourself with a NIP-048 announcement. The app then
+  offers **Review my vote** or **Later**. A separate vote requires the announcement
+  to confirm first and costs another network fee.
+
+Both methods publish the complete proposal on testnet and replace your owner
+outpoint. Existing signatures that spend that outpoint become invalid. Each
+participant needs their own XNA for network fees. Once enough votes confirm,
+open **Proposals → Review execution** to complete the payment.
 
 Open the vault after confirmation. The wallet checks current owner outputs and
 uses `getchannelmessages` for announcement history when the node has
