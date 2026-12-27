@@ -3,7 +3,7 @@ import type { AppMessage, HostMessage, Operation } from './protocol';
 
 const hash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
-/** Only the six public queries needed by LocalWallet.sync can leave the worker. */
+/** Only the public queries needed by LocalWallet.sync can leave the worker. */
 export function publicQuery(method: string, params: unknown[]): boolean {
   if (!Array.isArray(params)) return false;
   const [first, second] = params;
@@ -13,6 +13,16 @@ export function publicQuery(method: string, params: unknown[]): boolean {
       return params.length === 0;
     case 'getseldonstate':
       return params.length === 1 && first === PROFILE;
+    case 'getseldonupdates':
+      return (
+        params.length === 2 &&
+        Number.isSafeInteger(first) &&
+        Number.isSafeInteger(second) &&
+        Number(first) >= 10 &&
+        Number(second) >= Number(first) &&
+        Number(second) - Number(first) < 4096 &&
+        Number(second) <= 0x7fffffff
+      );
     case 'getblockhash':
       return params.length === 1 && Number.isSafeInteger(first) && Number(first) >= 0;
     case 'getblock':

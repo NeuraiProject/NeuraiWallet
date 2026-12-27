@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isSeldonAddress, type Balance, type Receipt, type Tip } from '@neuraiproject/neurai-privacy';
 import { bip39Seed } from '../blue_modules/neurai/depinMsg';
@@ -60,8 +61,12 @@ export function useSeldon(wallet: PrivacyWallet, account: number) {
         setPending(waiting);
         // A new block can arrive during the initial download. Replay once
         // from the rechecked public cache, without relaxing the tip check.
-        const tip = await host.call('sync').catch(reason => {
-          if (session.current !== s || !s.chain.moved) throw reason;
+        const tip = await host.call('sync').catch(async reason => {
+          if (session.current !== s) throw reason;
+          if (!s.chain.moved) {
+            await s.chain.discardPages();
+            throw reason;
+          }
           return host.call('sync');
         });
         const balance = await host.call('balance', account);
@@ -109,6 +114,7 @@ export function useSeldon(wallet: PrivacyWallet, account: number) {
       },
       (height, target) => setPhase(`${loc.privacy.scanning} · ${height} / ${target}`),
       backend,
+      AsyncStorage,
     );
     const seed = bip39Seed(wallet.secret, wallet.passphrase);
     try {

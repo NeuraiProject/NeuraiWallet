@@ -187,11 +187,23 @@ BIP39 passphrase and account number recover the same private address across wall
 types. Use disposable funds and avoid concurrent spenders for the same seed.
 
 The wallet uses the independent Seldon activation at height 10, the testnet genesis
-and the verifier profile in `@neuraiproject/neurai-privacy` 0.6.0. Select a Wallet
+and the verifier profile in `@neuraiproject/neurai-privacy` 0.6.1. Select a Wallet
 Services endpoint with the new public Seldon reads, backed by an unpruned validating
 node with `txindex=1`. A full replay from activation can take time. If the branch
 changes during a scan, refresh before spending. A failed scan invalidates the
 balance. Locking or leaving the tab closes the local session.
+
+With `getseldonupdates` on both the node and Wallet Services, the worker
+requests up to 4096 heights at once and checks confirmed actions locally.
+It skips an entirely empty history when both cumulative counters are zero.
+Older services use full blocks and follow `nextblockhash` when available.
+The app can reuse a public prefix of up to 1 MB after checking its last
+hash against the active chain. No wallet identifier, note or key is cached
+by this scanner.
+
+This test build pins the local 0.6.1 tarball under `vendor/`. Once that
+exact version is published, run `npm install --save-exact @neuraiproject/neurai-privacy@0.6.1`
+and `npm run privacy:host`, then remove the unreferenced archive.
 
 - **Deposit** from a testnet ECDSA v3 or strict PQ v2 wallet. If there is no
   confirmed output worth exactly the deposit plus the pool fee, review the

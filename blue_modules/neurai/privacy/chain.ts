@@ -1,8 +1,15 @@
 import { computeTxid } from '@neuraiproject/neurai-create-transaction';
-import { createSeldonClient, type Rpc, type Tip } from '@neuraiproject/neurai-privacy';
+import { createSeldonClient, type Rpc, type Tip, type State, type SeldonUpdates } from '@neuraiproject/neurai-privacy';
+import { SeldonPages, type PageStorage } from './pages';
 import type { PoolRpc, Payment } from './wallet';
 
-type Block = { hash: string; height: number; previousblockhash: string; tx: { txid: string; hex: string }[] };
+type Block = {
+  hash: string;
+  height: number;
+  previousblockhash: string;
+  nextblockhash?: string;
+  tx: { txid: string; hex: string }[];
+};
 
 type PublicCache = { blocks: Map<number, Block>; last?: Block; bytes: number };
 const caches = new WeakMap<object, PublicCache>();
@@ -11,6 +18,8 @@ const caches = new WeakMap<object, PublicCache>();
  * fields it consumes, keyed by height and hash. Recheck the cached anchor
  * against the active branch on every replay, including after a moving tip. */
 export class SeldonChain {
+  private readonly pages: SeldonPages;
+  private compact = false;
   private readonly cache: PublicCache;
   private anchor = '';
   moved = false;
@@ -23,7 +32,9 @@ export class SeldonChain {
     backend: PoolRpc,
     private readonly progress: (height: number, target: number) => void,
     backendIdentity: object = backend,
+    storage?: PageStorage,
   ) {
+    this.pages = new SeldonPages(storage);
     this.cache = caches.get(backendIdentity) ?? { blocks: new Map(), bytes: 0 };
     caches.set(backendIdentity, this.cache);
     this.call = async <T>(method: string, params: unknown[]) => {
@@ -63,13 +74,20 @@ export class SeldonChain {
     if (method === 'getbestblockhash') {
       const current = await this.call<string>(method, params);
       this.moved = current !== this.anchor;
+      if (this.compact) await this.pages.save();
+      if (!this.moved) this.progress(this.target, this.target);
       return current;
     }
     if (method === 'getseldonstate') {
       this.moved = false;
-      const state = await this.call<Tip>(method, params);
+      const state = await this.call<State>(method, params);
       this.target = state.height;
       this.anchor = state.blockhash;
+      this.compact = state.updates_max_blocks !== undefined && state.leaves !== 0;
+      if (this.compact) {
+        await this.pages.begin(state, height => this.call<string>('getblockhash', [height]));
+        return state;
+      }
       if (
         this.cache.last &&
         (this.cache.last.height > state.height || this.cache.last.hash !== (await this.call('getblockhash', [this.cache.last.height])))
@@ -77,13 +95,22 @@ export class SeldonChain {
         this.reset();
       return state;
     }
-    if (method === 'getblockhash') {
+    if (method === 'getseldonupdates') {
+      const [start, end] = params.map(Number);
+      if (!this.compact || end > this.target) throw new Error('Unexpected Seldon range');
+      const page = await this.pages.read(start, end, () => this.call<SeldonUpdates>(method, params));
+      if (!this.active) throw new Error('Closed session');
+      this.progress(page.endheight, this.target);
+      return page;
+    }
+    if (method === 'getblockhash' && !this.compact) {
       this.height = Number(params[0]);
       const cached = this.cache.blocks.get(this.height);
       if (cached) return cached.hash;
     }
     if (method !== 'getblock') return this.call(method, params);
-    const height = this.height;
+    // The SDK may follow nextblockhash directly on older nodes.
+    const height = this.height++;
     if (height === this.target || height % 20 === 0) this.progress(height, this.target);
     const cached = this.cache.blocks.get(height);
     if (cached && params[0] === cached.hash) return cached;
@@ -111,8 +138,14 @@ export class SeldonChain {
       this.cache.last = compact;
       this.cache.bytes += size;
     }
-    return compact;
+    // Only relay a live successor. The cached prefix ends at its verified
+    // anchor, whose former successor may have been reorganized away.
+    return { ...compact, nextblockhash: block.nextblockhash };
   };
+
+  async discardPages() {
+    if (this.compact) await this.pages.clear();
+  }
 
   get rpc() {
     return this.call;

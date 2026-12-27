@@ -384,7 +384,21 @@ export class WssBackend implements NeuraiBackend {
     ) {
       throw new Error(`Wallet service must support ${method} over WSS; update neurai-wallet-services`);
     }
-    return this.serviceRequest<T>('rpc.call', { method, params });
+    const result = await this.serviceRequest<T>('rpc.call', { method, params });
+    // The node and relay may be upgraded independently. Keep the legacy scan
+    // until the relay also advertises the range query.
+    if (
+      method === 'getseldonstate' &&
+      !capability.methods.includes('getseldonupdates') &&
+      result &&
+      typeof result === 'object' &&
+      'updates_max_blocks' in result
+    ) {
+      const copy = { ...result };
+      Reflect.deleteProperty(copy, 'updates_max_blocks');
+      return copy;
+    }
+    return result;
   }
 
   private rawAmount(value: unknown): bigint {

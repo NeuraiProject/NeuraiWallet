@@ -245,6 +245,69 @@ describe('Seldon transport', () => {
     await expect(scan).rejects.toThrow(/stopped/);
     await expect(bridge.call('address')).rejects.toThrow(/closed/);
   });
+  it('only accepts bounded public ranges and rechecks the persistent prefix on reorg', async () => {
+    expect(publicQuery('getseldonupdates', [10, 4105])).toBe(true);
+    for (const bad of [
+      [10, 4106],
+      [10, 9],
+      [9, 9],
+      [10, 10, 'key'],
+      ['10', 10],
+      [10, 10.1],
+    ]) {
+      expect(publicQuery('getseldonupdates', bad)).toBe(false);
+    }
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: async (key: string) => saved.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        saved.set(key, value);
+      },
+      removeItem: async (key: string) => {
+        saved.delete(key);
+      },
+    };
+    let hash = id;
+    const rpc = jest.fn(async (m: string, params: unknown[]) => {
+      if (m === 'getseldonstate') return { ...activePool, height: 4105, blockhash: hash, updates_max_blocks: 4096, leaves: 1 };
+      if (m === 'getbestblockhash') return hash;
+      if (m === 'getseldonupdates')
+        return {
+          format: 'seldon-updates-v1',
+          genesis: TESTNET,
+          activation_height: 10,
+          profile: PROFILE,
+          startheight: 10,
+          endheight: 4105,
+          previousblockhash: 'bc'.repeat(32),
+          blockhash: hash,
+          leaves: 1,
+          spent: 0,
+          blocks: [{ height: 10, hash: id, previousblockhash: 'bc'.repeat(32), tx: [{ txid: id, hex: 'abcd', extra: 'unexpected' }] }],
+          extra: 'unexpected',
+        };
+      return mockState(m, params);
+    });
+    async function replay() {
+      const chain = new SeldonChain(rpc as PoolRpc, jest.fn(), {}, storage);
+      await chain.read('getseldonstate', [PROFILE]);
+      const page = await chain.read('getseldonupdates', [10, 4105]);
+      expect(page).toMatchObject({ blockhash: hash });
+      await chain.read('getbestblockhash', []);
+      chain.close();
+    }
+    await replay();
+    expect(saved.size).toBe(1);
+    expect([...saved.values()][0]).not.toContain('unexpected');
+    await replay();
+    expect(rpc.mock.calls.filter(([m]) => m === 'getseldonupdates')).toHaveLength(1);
+    hash = 'cc'.repeat(32);
+    await replay();
+    expect(rpc.mock.calls.filter(([m]) => m === 'getseldonupdates')).toHaveLength(2);
+    saved.set([...saved.keys()][0], '{');
+    await replay();
+    expect(rpc.mock.calls.filter(([m]) => m === 'getseldonupdates')).toHaveLength(3);
+  });
   it('pins activation independently of Positronic and checks the anchor before reusing a block', async () => {
     const rpc = jest.fn(mockState);
     const chain = new SeldonChain(rpc as PoolRpc, jest.fn());

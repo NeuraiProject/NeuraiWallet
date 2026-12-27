@@ -108,7 +108,7 @@
     "@neuraiproject/neurai-jswallet": "0.20.0",
     "@neuraiproject/neurai-key": "5.1.0",
     "@neuraiproject/neurai-message": "0.11.0",
-    "@neuraiproject/neurai-privacy": "0.6.0",
+    "@neuraiproject/neurai-privacy": "file:vendor/neuraiproject-neurai-privacy-0.6.1.tgz",
     "@neuraiproject/neurai-rpc": "0.12.1",
     "@neuraiproject/neurai-scripts": "0.13.0",
     "@neuraiproject/neurai-sign-esp32": "0.14.0",

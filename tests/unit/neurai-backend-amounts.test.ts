@@ -98,7 +98,7 @@ function service(version: 1 | 2, amount: string, confirmExact = true, network = 
             amounts: 'string-sats',
             wallet_rpc:
               version === 2
-                ? { methods: ['getaddressutxos'], amounts: 'rpc-native-units', numeric_encoding: 'safe-number-or-string' }
+                ? { methods: ['getaddressutxos', 'getseldonstate'], amounts: 'rpc-native-units', numeric_encoding: 'safe-number-or-string' }
                 : undefined,
             ...(version === 2
               ? { service_id: 'test', network, genesis_hash: network === 'testnet' ? TESTNET_GENESIS_HASH : 'a'.repeat(64) }
@@ -111,7 +111,8 @@ function service(version: 1 | 2, amount: string, confirmExact = true, network = 
       } else if (request.method === 'depin.receive_seq') {
         result = { encrypted: 'opaque', poolsig: 'signature', protocol: 6, request_hash: 'hash' };
       } else if (request.method === 'rpc.call') {
-        result = [{ satoshis: amount, script: '51' }];
+        result =
+          request.params.method === 'getseldonstate' ? { leaves: 1, updates_max_blocks: 4096 } : [{ satoshis: amount, script: '51' }];
       } else if (request.method === 'tx.broadcast') {
         result = { txid: 'signed-tx' };
       } else if (request.method === 'address.get_state') {
@@ -219,6 +220,18 @@ it('requests asset history and falls back to native history when an older index 
   const backend = new RpcBackend({ chain: 'xna-test', url: 'http://127.0.0.1:19211' });
   expect((await backend.getAddressHistory(['a']))[0].satoshis).toBe(-10000000000000001n);
   expect(paramsSeen).toEqual([[{ addresses: ['a'], assetName: '*' }], [{ addresses: ['a'] }]]);
+});
+
+test('an older WSS relay cannot advertise the new node range method', async () => {
+  const server = service(2, '0');
+  const backend = new WssBackend({ chain: 'xna-test', url: 'ws://local/push' });
+  try {
+    expect(await backend.rpc('getseldonstate', [])).toEqual({ leaves: 1 });
+    await expect(backend.rpc('getseldonupdates', [10, 11])).rejects.toThrow('over WSS');
+  } finally {
+    server.close();
+    backend.disconnect();
+  }
 });
 
 test('uses only the selected socket for builder queries and broadcast, including after reconnect', async () => {

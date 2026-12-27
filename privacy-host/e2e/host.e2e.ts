@@ -39,13 +39,48 @@ try {
   const hash = (h: number) => h.toString(16).padStart(64, '0');
   let moved = false;
   let downloaded = 0;
+  let compact = false;
+  let pages = 0;
   const rpc = async (method: string, params: unknown[]) => {
-    const tip = blocks.length + 9;
+    const tip = compact ? 150000 : blocks.length + 9;
     switch (method) {
       case 'getblockchaininfo':
         return { chain: 'test', seldon: { activation_height: 10, active_at_tip: tip >= 10, active_for_next_block: true } };
       case 'getseldonstate':
-        return { protocol: 'Seldon', profile: PROFILE, version: 1, active: tip >= 10, height: tip, blockhash: hash(tip) };
+        return {
+          protocol: 'Seldon',
+          profile: PROFILE,
+          version: 1,
+          active: tip >= 10,
+          height: tip,
+          blockhash: hash(tip),
+          ...(compact ? { updates_max_blocks: 4096, leaves: 3, spent: 1 } : {}),
+        };
+      case 'getseldonupdates': {
+        pages++;
+        const [start, end] = params.map(Number);
+        return {
+          format: 'seldon-updates-v1',
+          genesis: TESTNET,
+          profile: PROFILE,
+          activation_height: 10,
+          startheight: start,
+          endheight: end,
+          previousblockhash: hash(start - 1),
+          blockhash: hash(end),
+          leaves: 3,
+          spent: 1,
+          blocks:
+            start === 10
+              ? blocks.map((hex, i) => ({
+                  height: 10 + i,
+                  hash: hash(10 + i),
+                  previousblockhash: hash(9 + i),
+                  tx: [{ txid: computeTxid(hex), hex }],
+                }))
+              : [],
+        };
+      }
       case 'getblockhash':
         return params[0] === 0 ? TESTNET : hash(Number(params[0]));
       case 'getblock': {
@@ -101,6 +136,13 @@ try {
   await bridge.call('sync');
   assert.equal((await bridge.call('balance', 1)).confirmed, '30000000');
   await assert.rejects(bridge.call('withdraw', '20000000', '10000000', script, 1));
+  const beforePages = downloaded;
+  compact = true;
+  await bridge.call('sync');
+  assert.equal(pages, 37);
+  assert.equal(downloaded, beforePages);
+  assert.equal((await bridge.call('balance', 1)).confirmed, '30000000');
+  assert.equal((await bridge.call('balance', 0)).confirmed, '60000000');
   await bridge.call('close');
   chain.close();
   console.log('Seldon WebView OK: SLA1, deposit, split, payment proof, read keys, withdrawal, moving tip and rollback.');

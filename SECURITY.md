@@ -13,6 +13,7 @@ include seeds, private keys or other wallet data in the report.
 | Recovery words and passphrase (software wallets) | The `data` entry of the platform secure store, plus an encrypted Realm copy in the app's cache directory | Android Keystore or iOS Keychain (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`). Optionally the app password (argon2id and XChaCha20-Poly1305; stores from older versions keep CryptoJS AES until upgraded, see below). The Realm copy uses a random 64-byte key kept in the Keychain or Keystore. |
 | Hardware wallet seed | The ESP32 signer | Passes through the phone's memory only while a device is set up (see below). Never stored by the app. |
 | Neurai Connect session keys | Secure store (`NEURAI_CONNECT_*`) | Same as the wallet store. |
+| Seldon scan cache | AsyncStorage | A shared prefix of public testnet pages capped at 1 MB. It contains public block hashes, counters and Seldon transaction hex. No wallet identifiers, decrypted notes or keys are stored in this cache. |
 | Seldon pending transaction | AsyncStorage | XChaCha20-Poly1305 with a random nonce and an HKDF-SHA256 key scoped to the BIP39 seed, testnet and Seldon profile. |
 | Seldon account 0 balance and transaction tags | Wallet record and AsyncStorage respectively | The last balance is part of the wallet store. Transparent transaction IDs and operation labels are local metadata visible to anyone who can read app preferences. |
 | Push token, node settings, UI preferences | AsyncStorage or DefaultPreference | Not secret. Never logged together with wallet data. |
