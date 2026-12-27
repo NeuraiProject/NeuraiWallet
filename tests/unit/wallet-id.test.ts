@@ -8,7 +8,6 @@ import { sha256 } from '@noble/hashes/sha256';
 import { uint8ArrayToHex } from '../../blue_modules/uint8array-extras';
 import { chainFor } from '../../blue_modules/neurai/networkConfig';
 import { migrateWalletReferences } from '../../blue_modules/neurai/walletIdMigration';
-import { PRIVACY_TX_TAGS_PREFIX } from '../../blue_modules/neurai/privacy/txTags';
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
 import { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
@@ -114,19 +113,17 @@ describe('reference migration', () => {
       ['depin_pool_seen_' + oldT, 'sig'],
       ['depin_unread_' + oldH, '["a"]'],
       ['depin_read_' + oldH + '|TOKEN', '["m"]'],
-      [PRIVACY_TX_TAGS_PREFIX + oldT, '{"tx":"tag"}'],
       ['HomeSelectedWalletID', oldH],
       ['depin_ready_tAddress', '1'], // keyed by address: untouched
     ]);
 
-    expect(await migrateWalletReferences([testnet, hw])).toBe(6);
+    expect(await migrateWalletReferences([testnet, hw])).toBe(5);
     const stored = Object.fromEntries(await AsyncStorage.multiGet(await AsyncStorage.getAllKeys()));
     expect(stored).toEqual({
       ['depin_revealed_' + testnet.getID()]: '1',
       ['depin_pool_seen_' + testnet.getID()]: 'sig',
       ['depin_unread_' + hw.getID()]: '["a"]',
       ['depin_read_' + hw.getID() + '|TOKEN']: '["m"]',
-      [PRIVACY_TX_TAGS_PREFIX + testnet.getID()]: '{"tx":"tag"}',
       HomeSelectedWalletID: hw.getID(),
       depin_ready_tAddress: '1',
     });
@@ -135,22 +132,19 @@ describe('reference migration', () => {
     expect(await migrateWalletReferences([testnet, hw])).toBe(0);
   });
 
-  it('leaves a shared legacy ID with the mainnet wallet, except the testnet-only C7 tags', async () => {
+  it('leaves a shared legacy ID with the mainnet wallet, including its references', async () => {
     const mainnet = NeuraiHDWallet.forNetwork('mainnet', WORDS);
     const testnet = NeuraiHDWallet.forNetwork('testnet', WORDS);
     const shared = mainnet.getID();
     expect(testnet.getLegacyID()).toBe(shared);
     await AsyncStorage.multiSet([
       ['depin_revealed_' + shared, '1'],
-      [PRIVACY_TX_TAGS_PREFIX + shared, '{"c7":"tags"}'],
       ['HomeSelectedWalletID', shared],
     ]);
 
     await migrateWalletReferences([mainnet, testnet]);
     expect(await AsyncStorage.getItem('depin_revealed_' + shared)).toBe('1');
     expect(await AsyncStorage.getItem('HomeSelectedWalletID')).toBe(shared);
-    expect(await AsyncStorage.getItem(PRIVACY_TX_TAGS_PREFIX + shared)).toBeNull();
-    expect(await AsyncStorage.getItem(PRIVACY_TX_TAGS_PREFIX + testnet.getID())).toBe('{"c7":"tags"}');
   });
 
   it('gives the references of two colliding devices to the first one and never overwrites a newer key', async () => {

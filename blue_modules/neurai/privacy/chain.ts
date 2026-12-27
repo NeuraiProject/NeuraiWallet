@@ -1,0 +1,168 @@
+import { computeTxid } from '@neuraiproject/neurai-create-transaction';
+import { createSeldonClient, type Rpc, type Tip } from '@neuraiproject/neurai-privacy';
+import type { PoolRpc, Payment } from './wallet';
+
+type Block = { hash: string; height: number; previousblockhash: string; tx: { txid: string; hex: string }[] };
+
+type PublicCache = { blocks: Map<number, Block>; last?: Block; bytes: number };
+const caches = new WeakMap<object, PublicCache>();
+
+/** The SDK replays the whole branch on each sync. Keep only the public block
+ * fields it consumes, keyed by height and hash. Recheck the cached anchor
+ * against the active branch on every replay, including after a moving tip. */
+export class SeldonChain {
+  private readonly cache: PublicCache;
+  private anchor = '';
+  moved = false;
+  private height = 0;
+  private target = 0;
+  private active = true;
+  private readonly call: PoolRpc;
+
+  constructor(
+    backend: PoolRpc,
+    private readonly progress: (height: number, target: number) => void,
+    backendIdentity: object = backend,
+  ) {
+    this.cache = caches.get(backendIdentity) ?? { blocks: new Map(), bytes: 0 };
+    caches.set(backendIdentity, this.cache);
+    this.call = async <T>(method: string, params: unknown[]) => {
+      if (!this.active) throw new Error('Closed session');
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await Promise.race([
+          backend<T>(method, params),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('Seldon RPC timeout')), 45000);
+          }),
+        ]);
+        if (!this.active) throw new Error('Closed session');
+        return result;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+  }
+
+  close() {
+    this.active = false;
+  }
+
+  get closed() {
+    return !this.active;
+  }
+
+  private reset() {
+    this.cache.last = undefined;
+    this.cache.bytes = 0;
+    this.cache.blocks.clear();
+  }
+
+  readonly read: Rpc = async (method, params) => {
+    if (!this.active) throw new Error('Closed session');
+    if (method === 'getbestblockhash') {
+      const current = await this.call<string>(method, params);
+      this.moved = current !== this.anchor;
+      return current;
+    }
+    if (method === 'getseldonstate') {
+      this.moved = false;
+      const state = await this.call<Tip>(method, params);
+      this.target = state.height;
+      this.anchor = state.blockhash;
+      if (
+        this.cache.last &&
+        (this.cache.last.height > state.height || this.cache.last.hash !== (await this.call('getblockhash', [this.cache.last.height])))
+      )
+        this.reset();
+      return state;
+    }
+    if (method === 'getblockhash') {
+      this.height = Number(params[0]);
+      const cached = this.cache.blocks.get(this.height);
+      if (cached) return cached.hash;
+    }
+    if (method !== 'getblock') return this.call(method, params);
+    const height = this.height;
+    if (height === this.target || height % 20 === 0) this.progress(height, this.target);
+    const cached = this.cache.blocks.get(height);
+    if (cached && params[0] === cached.hash) return cached;
+    const block = await this.call<Block>(method, params);
+    if (block.hash !== params[0] || block.height !== height) throw new Error('Unexpected Seldon block');
+    if (this.cache.last?.height === height - 1 && this.cache.last.hash !== block.previousblockhash) {
+      // The node switched branches between requests. Do not anchor a mixed
+      // prefix to a block that might still be on the new active chain.
+      this.reset();
+      this.moved = true;
+      throw new Error('Seldon branch changed during replay');
+    }
+    // Match the worker's fast path for non-carriers. Never silently skip a
+    // transaction when a service omitted its hex at verbosity 2.
+    const tx = block.tx
+      .filter(t => {
+        if (typeof t.hex !== 'string' || !t.hex) throw new Error('Missing transaction hex');
+        return t.hex.includes('534c4431');
+      })
+      .map(t => ({ txid: t.txid, hex: t.hex }));
+    const compact = { hash: block.hash, height, previousblockhash: block.previousblockhash, tx };
+    const size = tx.reduce((n, t) => n + t.hex.length, 224);
+    if (this.cache.bytes + size <= 16000000 && (!this.cache.last || this.cache.last.height + 1 === height)) {
+      this.cache.blocks.set(height, compact);
+      this.cache.last = compact;
+      this.cache.bytes += size;
+    }
+    return compact;
+  };
+
+  get rpc() {
+    return this.call;
+  }
+
+  async checkNetwork() {
+    const { activation } = await createSeldonClient(this.call).status();
+    if (activation.activation_height !== 10 || !activation.active_for_next_block) throw new Error('Seldon inactive');
+  }
+
+  async checkBranch(tip: Tip) {
+    if ((await this.call('getblockhash', [tip.height])) !== tip.blockhash) throw new Error('Seldon branch changed');
+  }
+
+  async confirmed(payment: Payment, tip: Tip) {
+    try {
+      const info = await this.call<{ hex: string; confirmations: number; blockhash: string }>('getrawtransaction', [payment.txid, true]);
+      if (!Number.isSafeInteger(info.confirmations) || info.confirmations < 1 || computeTxid(info.hex) !== payment.txid) return false;
+      const height = tip.height - info.confirmations + 1;
+      return (
+        height >= 0 &&
+        info.blockhash === (await this.call('getblockhash', [height])) &&
+        tip.blockhash === (await this.call('getbestblockhash', []))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async requireAbsent(txid: string) {
+    await this.checkNetwork();
+    try {
+      await this.call('getrawtransaction', [txid, true]);
+    } catch (err) {
+      const e = err as { code?: number; details?: { node_code?: number }; error?: { code?: number } };
+      if ((e?.details?.node_code ?? e?.error?.code ?? e?.code) === -5) return;
+      throw err;
+    }
+    throw new Error('Payment already known');
+  }
+
+  async admit(payment: Payment) {
+    if (computeTxid(payment.raw) !== payment.txid) throw new Error('Unexpected Seldon transaction');
+    await this.checkNetwork();
+    const [result] = await this.call<{ allowed: boolean | number; txid: string }[]>('testmempoolaccept', [[payment.raw]]);
+    if (result?.txid !== payment.txid || (result.allowed !== true && result.allowed !== 1)) throw new Error('Transaction rejected');
+  }
+
+  async broadcast(payment: Payment) {
+    if (computeTxid(payment.raw) !== payment.txid || (await this.call('sendrawtransaction', [payment.raw])) !== payment.txid)
+      throw new Error('Unexpected broadcast response');
+  }
+}

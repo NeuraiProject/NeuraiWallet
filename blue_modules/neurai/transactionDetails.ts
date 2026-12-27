@@ -78,10 +78,8 @@ export type Counterparty = { address: string; valueSats: bigint | null; asset?: 
  *
  * Send: every output address, the wallet's own included (change, or the
  * destination of a payment to oneself), others first. An address that also
- * paid into the transaction shows what it gained: a privacy pool spends its
- * balance and gets it back with the deposit, and the deposit is what counts.
- * One that only passes state through (pays in as much as it gets, like the
- * pool's state token) is not a destination and is left out.
+ * paid into the transaction shows its net gain. Exclude addresses
+ * that only pass funds through.
  *
  * Receipt: the addresses that paid, not the wallet's own, without amounts
  * (what a sender spends includes its own change).

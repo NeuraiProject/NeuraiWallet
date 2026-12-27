@@ -15,7 +15,7 @@ function savedWallet(wallet: NeuraiHDWallet | NeuraiPQWallet, testnetGenesis?: s
   wallet.balance = 123n;
   wallet.addressPosition = 7;
   wallet._lastTxBlockHeight = 99;
-  wallet.notePrivacyBirth({ height: 50, hash: 'cd'.repeat(32) });
+  wallet.notePrivacyPoolBalance('test', '123', 50);
   const json = JSON.parse(JSON.stringify(wallet));
   json._txCache = [{ txid: 'aa'.repeat(32) }];
   json._heldAssets = [{ name: 'OLD' }];
@@ -33,7 +33,7 @@ describe('wallet JSON', () => {
     expect(restored.addressPosition).toBe(0);
     expect(restored._lastTxBlockHeight).toBe(0);
     expect(restored.getTransactions()).toEqual([]);
-    expect(restored.getPrivacyBirth()).toBeNull(); // a block of the chain that was reset
+    expect(restored.getPrivacyPoolBalance('test')).toBeNull();
     expect(restored.testnetGenesis).toBe(TESTNET_GENESIS_HASH);
   });
 
@@ -51,7 +51,7 @@ describe('wallet JSON', () => {
     ) as unknown as NeuraiHDWallet;
     expect(restored.balance).toBe(123n);
     expect(restored.addressPosition).toBe(7);
-    expect(restored.getPrivacyBirth()).toEqual({ height: 50, hash: 'cd'.repeat(32) });
+    expect(restored.getPrivacyPoolBalance('test')?.sats).toBe(123n);
   });
 
   it('never touches mainnet wallets', () => {

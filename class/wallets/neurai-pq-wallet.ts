@@ -3,7 +3,7 @@
  *
  * Networks: `xna-pq` (mainnet) and `xna-pq-test` (testnet). Mainnet addresses
  * are generic AuthScript witness v1 (`nc1p…`, the 4.x derivation). Testnet
- * addresses are the node's strict PQ witness v2 (`tpq1z…`), the type the C6
+ * addresses are the node's strict PQ witness v2 (`tpq1z…`), a type the Seldon
  * privacy pool accepts. Derivation is the native PQ HD tree
  * (`m_pq/100'/coin'/0'/0'/index'`), all levels hardened; both encodings share
  * the same key per index.

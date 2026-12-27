@@ -36,8 +36,7 @@ import triggerHapticFeedback, { HapticFeedbackTypes } from '../../blue_modules/h
 import { isDepinChatSupportedNetwork } from '../../blue_modules/neurai/depinChatIdentity';
 import type { NeuraiNetwork } from '../../blue_modules/neurai/networkConfig';
 import { isTestnetChain } from '../../blue_modules/neurai/networkConfig';
-import { DEFAULT_PRIVACY_POOL, PRIVACY_AVAILABLE, PRIVACY_POOLS } from '../../blue_modules/neurai/privacy/deployment';
-import { c6Family } from '../../blue_modules/neurai/privacy/wallet';
+import { SELDON_POOL_ID, supportsSeldon } from '../../blue_modules/neurai/privacy/wallet';
 import NeuraiUriMatch from '../../class/neurai-uri-match';
 import { isNeuraiWallet } from '../../class/wallets/is-neurai-wallet';
 import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
@@ -82,9 +81,6 @@ const ADDRESS_TIMEOUT_MS = 3000;
 
 const silentBalanceOf = (wallet: object): bigint => (wallet instanceof NeuraiECDSAWallet ? wallet.getSilentBalance() : 0n);
 
-/** The pool the privacy tab opens with: its last private balance read counts on the home. */
-const PRIVACY_POOL_ID = PRIVACY_POOLS.find(pool => pool.id === DEFAULT_PRIVACY_POOL)?.runtime?.id;
-
 interface BodyProps {
   walletID: string;
   network: NeuraiNetwork;
@@ -121,7 +117,7 @@ const WalletHomeBody: React.FC<BodyProps> = ({
 
   const testnet = neurai ? isTestnetChain(neurai.network) : false;
   const depinAvailable = !!neurai && isDepinChatSupportedNetwork(neurai.network);
-  const privacyAvailable = PRIVACY_AVAILABLE && !!neurai && c6Family(neurai) !== null;
+  const privacyAvailable = !!neurai && supportsSeldon(neurai);
 
   // ---- Sections -----------------------------------------------------------
   const [tab, setTab] = useState<HomeTab>('home');
@@ -182,7 +178,7 @@ const WalletHomeBody: React.FC<BodyProps> = ({
   const [silentBalance, setSilentBalance] = useState<bigint>(silentBalanceOf(wallet));
   // The private balance last read in the privacy pool (testnet wallets that can use it), and when.
   const poolOf = useCallback(
-    () => (privacyAvailable && neurai && PRIVACY_POOL_ID ? neurai.getPrivacyPoolBalance(PRIVACY_POOL_ID) : null),
+    () => (privacyAvailable && neurai ? neurai.getPrivacyPoolBalance(SELDON_POOL_ID) : null),
     [privacyAvailable, neurai],
   );
   const [poolBalance, setPoolBalance] = useState<bigint>(() => poolOf()?.sats ?? 0n);

@@ -1,521 +1,364 @@
-/**
- * Privacy tab of a testnet wallet (C7 TEST pool), in the settings' style: a
- * card with the pool's state in words, the private balance with the three
- * states of the last scan and the way to open the private wallet; the private
- * address with copy, QR and a new one;
- * the operations; and the latest activity. The gear opens the advanced
- * settings. Switching pools keeps the others' sessions open. The proving
- * engine (hidden WebView) lives only while this tab is open.
- */
-
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Clipboard from '@react-native-clipboard/clipboard';
-import { formatXna } from '@neuraiproject/neurai-privacy/client';
-
-import { DEFAULT_PRIVACY_POOL, PRIVACY_POOLS, type C6Runtime, type PrivacyPoolId } from '../../blue_modules/neurai/privacy/deployment';
-import type { PrivacyWallet } from '../../blue_modules/neurai/privacy/wallet';
-import { useC6Operations } from '../../hooks/useC6Operations';
-import { useC6PrivateWallet, type C6ScanStatus } from '../../hooks/useC6PrivateWallet';
-import useScrollAboveKeyboard from '../../hooks/useScrollAboveKeyboard';
-import { isNeuraiWallet } from '../../class/wallets/is-neurai-wallet';
-import { useStorage } from '../../hooks/context/useStorage';
-import loc from '../../loc';
-import Icon, { type MaterialIconName } from '../Icon';
-import QRCode from '../QRCode';
-import QrStaggerReveal from '../QrStaggerReveal';
+import React, { useEffect, useState } from 'react';
+import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { isSeldonAddress } from '@neuraiproject/neurai-privacy';
+import { setSensitiveClipboardString } from '../../blue_modules/clipboard';
+import { satsToXna } from '../../blue_modules/neurai/amounts';
 import {
-  SettingsBadge,
-  SettingsButton,
-  SettingsCard,
-  SettingsIconCircle,
-  SettingsPillButton,
-  SettingsSegmented,
-  SettingsStatusLine,
-  type SettingsStatusTone,
-  useSettingsPalette,
-} from '../settings/SettingsUI';
-import { C6OperationsPanel, actionLabel } from './C6OperationsPanel';
-import { C6SettingsSheet } from './C6SettingsSheet';
-import { Card, Chip, ChipRow, ErrorBox, Hint, Label, PrimaryButton, ProgressLine } from './C6UI';
+  payoutScript,
+  SELDON_FEES,
+  supportsSeldon,
+  terms,
+  type Action,
+  type Payment,
+  type PrivacyWallet,
+} from '../../blue_modules/neurai/privacy/wallet';
+import { isNeuraiWallet } from '../../class/wallets/is-neurai-wallet';
+import { useSettings } from '../../hooks/context/useSettings';
+import { useStorage } from '../../hooks/context/useStorage';
+import { unlockWithBiometrics, useBiometrics } from '../../hooks/useBiometrics';
+import useScrollAboveKeyboard from '../../hooks/useScrollAboveKeyboard';
+import { useSeldon, type SeldonWallet } from '../../hooks/useSeldon';
+import loc from '../../loc';
+import { appAlert } from '../AppDialog';
+import QRCode from '../QRCode';
+import { SettingsBadge, SettingsIconCircle, SettingsStatusLine, useSettingsPalette } from '../settings/SettingsUI';
 import { PrivacyHostProvider } from './PrivacyHost';
+import {
+  ActionTabs,
+  Card,
+  Chip,
+  ChipRow,
+  ErrorBox,
+  Field,
+  Hint,
+  InfoRow,
+  Label,
+  OutlineButton,
+  PrimaryButton,
+  StepSlider,
+} from './PrivacyUI';
+import { DisclosurePanel } from './DisclosurePanel';
 
-const poolLabel = (_id: PrivacyPoolId) => 'C7 · XNA';
+const xna = (raw: string) => satsToXna(raw) + ' XNA';
+const actionTitle = (action: Payment['action']) =>
+  ({
+    deposit: loc.privacy.action_deposit,
+    send: loc.privacy.action_transfer,
+    withdraw: loc.privacy.action_withdraw,
+    funding: loc.privacy.review_funding,
+  })[action];
 
-type PrivacyArea = 'address' | 'operations' | 'activity';
-/** Padding of the panel around the QR tile, and of the white tile around the code. */
-const QR_PANEL_PAD = 12;
-const QR_TILE_PAD = 10;
-/** A wide screen (tablet) does not need a QR larger than this to be read. */
-const QR_MAX = 420;
-const COPIED_MS = 1_600;
-
-const ACTION_ICON: Record<string, MaterialIconName> = {
-  deposit: 'login',
-  transfer: 'swap-horiz',
-  withdraw: 'logout',
-  join: 'call-merge',
-};
-
-/**
- * The three states of the last scan, each with its dot: from which block the
- * notes are found (the search goes on in older blocks until it reaches the
- * birth of the pool or of the words), whether the spends are verified (until
- * then the balance is provisional), and whether the wallet can pay.
- */
-function ScanState({ status, searching }: { status: C6ScanStatus; searching: boolean }) {
-  const notes = String(loc.formatString(loc.privacy.state_notes_from, { height: status.detectedFrom }));
-  return (
-    <View style={styles.states} testID="PrivacyScanState">
-      <SettingsStatusLine
-        tone={status.detectionComplete ? 'ok' : 'idle'}
-        busy={!status.detectionComplete && searching}
-        text={status.detectionComplete ? notes : `${notes} · ${loc.privacy.state_searching}`}
-        testID="PrivacyStateNotes"
-      />
-      <SettingsStatusLine
-        tone={status.spendsVerified ? 'ok' : 'idle'}
-        text={status.spendsVerified ? loc.privacy.state_spends_verified : loc.privacy.state_spends_pending}
-        testID="PrivacyStateSpends"
-      />
-      <SettingsStatusLine
-        tone={status.readyToPay ? 'ok' : 'idle'}
-        text={status.readyToPay ? loc.privacy.state_ready : loc.privacy.state_not_ready}
-        testID="PrivacyStateReady"
-      />
-    </View>
-  );
-}
-
-/** Seconds since `busy` turned on. */
-function useElapsed(busy: boolean): number {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    if (!busy) return;
-    const start = Date.now();
-    setSeconds(0);
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, [busy]);
-  return seconds;
-}
-
-function PoolView({
-  wallet,
-  runtime,
-  poolId,
-  onPool,
-  hidden,
-}: {
-  wallet: PrivacyWallet;
-  runtime: C6Runtime;
-  poolId: PrivacyPoolId;
-  onPool: (id: PrivacyPoolId) => void;
-  hidden: boolean;
-}) {
-  const p = useSettingsPalette();
-  const pool = useC6PrivateWallet(wallet, runtime, hidden);
-  const ops = useC6Operations(wallet, runtime, pool);
-  const [zkPassphrase, setZkPassphrase] = useState('');
-  const [showQr, setShowQr] = useState(false);
-  const [qrSpace, setQrSpace] = useState(0);
-  const [settings, setSettings] = useState(false);
-  // One area at a time under the balance, so the page fits on one screen.
-  const [area, setArea] = useState<PrivacyArea>('operations');
-  const [copied, setCopied] = useState(false);
-  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (copiedTimer.current) clearTimeout(copiedTimer.current);
-    },
-    [],
-  );
-  // The settings sheet is a modal with its own fields: leave its keyboard alone.
-  const keyboard = useScrollAboveKeyboard(!hidden && !settings);
-
-  const busy = pool.busy;
-  const unit = ops.unit;
-  const pending = !!ops.preview || !!ops.fundingPreview;
-  const address = pool.receiving?.current?.address ?? '';
-  const elapsed = useElapsed(busy);
-
-  // The first reading of the pool on this device may be a large download: announced before it starts.
-  const unlock = useCallback(
-    () =>
-      pool.run(loc.privacy.opening, async () => {
-        if (await pool.confirmDownload()) await pool.unlock({ zkPassphrase });
-      }),
-    [pool, zkPassphrase],
-  );
-  const lock = useCallback(() => {
-    pool.lock();
-    setShowQr(false);
-  }, [pool]);
-  const startNewHistory = () => pool.run(loc.privacy.opening, () => pool.unlock({ create: true, zkPassphrase }));
-  const newAddress = () =>
-    pool.run(loc.privacy.new_address, async token => {
-      pool.update(await pool.requireClient().newAddress());
-      pool.live(token);
-      pool.setSaved(false);
-    });
-  const copyAddress = () => {
-    Clipboard.setString(address);
-    AccessibilityInfo.announceForAccessibility(loc.privacy.address_copied);
-    setCopied(true);
-    if (copiedTimer.current) clearTimeout(copiedTimer.current);
-    copiedTimer.current = setTimeout(() => setCopied(false), COPIED_MS);
+function Review({ pool, payment, close }: { pool: SeldonWallet; payment: Payment; close: () => void }) {
+  const { isBiometricUseCapableAndEnabled } = useBiometrics();
+  const publish = async () => {
+    if ((await isBiometricUseCapableAndEnabled()) && !(await unlockWithBiometrics())) return;
+    await pool.publish();
   };
-
-  // The journal keeps a published but unconfirmed operation as `prepared`.
-  const published = new Set(ops.publishedTxids);
-  const opStatus = (op: { outcome: string | null; phase: string; txid: string | null }) =>
-    op.outcome ?? (published.has(op.txid ?? '') ? loc.privacy.pending : op.phase);
-
-  const state: { tone: SettingsStatusTone; text: string } = pool.error
-    ? { tone: 'fail', text: loc.privacy.badge_error }
-    : busy
-      ? { tone: 'idle', text: loc.privacy.badge_working }
-      : !pool.open
-        ? { tone: 'idle', text: loc.privacy.badge_locked }
-        : pool.historyReady
-          ? { tone: 'ok', text: loc.privacy.badge_ready }
-          : { tone: 'idle', text: loc.privacy.badge_read_only };
-
-  const summary = pool.open ? pool.summary : null;
-  const pools = PRIVACY_POOLS.filter(entry => entry.runtime);
-  // The state and, once synced, how far: one line under the title.
-  const stateLine =
-    summary?.tip && !busy
-      ? `${state.text} · ${pool.sync.syncing ? loc.privacy.refreshing : `${loc.privacy.block} ${summary.tip.height}`}`
-      : state.text;
-
-  // Progress and errors go where the user is looking: with the operation step
-  // once the private wallet is open, in the card above while it opens.
-  const progress = busy ? <ProgressLine text={pool.phase} seconds={elapsed} onCancel={lock} cancelLabel={loc.privacy.cancel} /> : null;
-  const error = pool.error ? <ErrorBox message={pool.error} /> : null;
-
-  // Where the operations panel starts in the scrolled content, to bring a new step into view.
-  const operationsY = useRef(0);
-  const revealStep = useCallback(
-    (y: number) => keyboard.scrollRef.current?.scrollTo({ y: Math.max(0, operationsY.current + y - 12), animated: true }),
-    [keyboard.scrollRef],
+  const forget = () =>
+    appAlert(loc.privacy.forget, loc.privacy.forget_warning, [
+      { text: loc.privacy.cancel, style: 'cancel' },
+      { text: loc.privacy.forget, style: 'destructive', onPress: () => pool.forget(close) },
+    ]);
+  return (
+    <Card testID="PrivacyReview">
+      <Label>{actionTitle(payment.action)}</Label>
+      <InfoRow label={loc.privacy.account} value={String(payment.account)} />
+      <InfoRow label={loc.privacy.amount} value={xna(payment.amount)} />
+      <InfoRow label={loc.privacy.fee} value={xna(payment.fee)} />
+      <InfoRow label={loc.privacy.total} value={xna(String(BigInt(payment.amount) + BigInt(payment.fee)))} divider />
+      <InfoRow label={loc.privacy.recipient} value={payment.destination} mono />
+      <Chip label={loc.privacy.copy_address} icon="content-copy" onPress={() => setSensitiveClipboardString(payment.destination)} />
+      <InfoRow label="TXID" value={payment.txid} mono />
+      <Chip label={loc.privacy.copy_txid} onPress={() => setSensitiveClipboardString(payment.txid)} />
+      {payment.deposit && (
+        <>
+          <Hint>{loc.privacy.funding_hint}</Hint>
+          <InfoRow label={loc.privacy.tx_deposit} value={xna(payment.deposit.amount)} />
+          <InfoRow label={loc.privacy.pool_fee} value={xna(payment.deposit.fee)} />
+        </>
+      )}
+      {pool.pending && <Hint>{pool.sent ? loc.privacy.sent : loc.privacy.pending}</Hint>}
+      {!pool.sent && (
+        <PrimaryButton
+          title={pool.pending ? loc.privacy.retry : loc.privacy.publish}
+          disabled={pool.busy || !pool.snapshot}
+          onPress={publish}
+          testID="PrivacyPublish"
+        />
+      )}
+      {pool.pending ? (
+        <OutlineButton title={loc.privacy.forget} onPress={forget} disabled={pool.busy || !pool.snapshot} danger />
+      ) : (
+        <OutlineButton title={loc.privacy.cancel} onPress={close} disabled={pool.busy} />
+      )}
+    </Card>
   );
+}
 
-  // As wide as the card allows: the panel's width less its padding and the tile's.
-  const qrSize = Math.min(QR_MAX, Math.floor(qrSpace - 2 * QR_PANEL_PAD - 2 * QR_TILE_PAD));
+function Operations({ pool, wallet }: { pool: SeldonWallet; wallet: PrivacyWallet }) {
+  const { isPQAddressReuseEnabled } = useSettings();
+  const legacy = wallet.walletKind === 'legacy';
+  const [action, setAction] = useState<Action>(legacy ? 'send' : 'deposit');
+  const [input, setInput] = useState(!legacy && pool.funded ? satsToXna(pool.funded.amount) : '');
+  const [fee, setFee] = useState(!legacy && pool.funded ? pool.funded.fee : SELDON_FEES[0]);
+  const [to, setTo] = useState('');
+  const destination = action === 'deposit' ? pool.address : to.trim();
+  let total = '';
+  let valid = false;
+  try {
+    total = terms(input, fee).total;
+  } catch {
+    // An incomplete decimal is not yet a payment.
+  }
+  try {
+    valid = action === 'withdraw' ? !!payoutScript(destination) : isSeldonAddress(destination);
+  } catch {
+    // Only eligible testnet outputs are accepted.
+  }
+  const enough = action === 'deposit' || !total || BigInt(total) <= BigInt(pool.snapshot?.balance.confirmed ?? '0');
+  const ready = !!total && valid && enough && !!pool.snapshot && !pool.busy;
+  const disabled = pool.busy || !pool.snapshot;
+  return (
+    <>
+      <ActionTabs<Action>
+        value={action}
+        onChange={next => {
+          setAction(next);
+          setTo('');
+        }}
+        disabled={disabled}
+        tabs={[
+          ...(!legacy ? [{ key: 'deposit' as const, label: actionTitle('deposit'), icon: 'login' as const }] : []),
+          { key: 'send', label: actionTitle('send'), icon: 'swap-horiz' },
+          { key: 'withdraw', label: actionTitle('withdraw'), icon: 'logout' },
+        ]}
+      />
+      <Card testID="PrivacyOperations">
+        {legacy && <Hint>{loc.privacy.legacy}</Hint>}
+        <Hint>
+          {action === 'deposit' ? loc.privacy.deposit_hint : action === 'withdraw' ? loc.privacy.withdraw_hint : loc.privacy.send_hint}
+        </Hint>
+        {action !== 'deposit' && (
+          <Field
+            label={loc.privacy.recipient}
+            value={to}
+            onChangeText={setTo}
+            editable={!disabled}
+            placeholder={action === 'send' ? 'xsel534c4131…' : 'tnq1… / tpq1… / tnc1… / 2…'}
+            mono
+            testID="PrivacyRecipient"
+            action={
+              action === 'withdraw' && !legacy
+                ? {
+                    label: loc.privacy.my_address,
+                    disabled,
+                    onPress: () =>
+                      pool.run(loc.privacy.my_address, loc.privacy.invalid_address, async () =>
+                        setTo(await wallet.getStaticReceiveAddress()),
+                      ),
+                  }
+                : undefined
+            }
+          />
+        )}
+        {!!to && !valid && <ErrorBox message={loc.privacy.invalid_address} />}
+        <Field
+          label={loc.privacy.amount}
+          value={input}
+          onChangeText={setInput}
+          editable={!disabled}
+          keyboardType="decimal-pad"
+          suffix="XNA"
+          testID="PrivacyAmount"
+        />
+        {!!input && !total && <ErrorBox message={loc.privacy.rule_invalid} />}
+        <StepSlider
+          label={loc.privacy.fee}
+          levels={SELDON_FEES}
+          value={fee}
+          onChange={setFee}
+          format={xna}
+          formatStop={satsToXna}
+          disabled={disabled}
+        />
+        {!!total && <InfoRow label={loc.privacy.total} value={xna(total)} />}
+        {!enough && <ErrorBox message={loc.privacy.insufficient} />}
+        <PrimaryButton
+          title={loc.privacy.review}
+          disabled={!ready}
+          testID="PrivacyPrepare"
+          onPress={() => pool.prepare({ action, input, fee, destination, reusePQ: isPQAddressReuseEnabled })}
+        />
+      </Card>
+    </>
+  );
+}
 
+function Address({ address }: { address: string }) {
+  const [width, setWidth] = useState(0);
+  const [show, setShow] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const p = useSettingsPalette();
+  return (
+    <Card testID="PrivacyAddressCard">
+      <Label>{loc.privacy.private_address}</Label>
+      <Text style={[styles.code, { color: p.ink }]} numberOfLines={1} ellipsizeMode="middle" testID="PrivacyAddress">
+        {address}
+      </Text>
+      <ChipRow>
+        <Chip
+          label={copied ? loc.privacy.copied : loc.privacy.copy}
+          icon="content-copy"
+          onPress={() => setSensitiveClipboardString(address).then(() => setCopied(true))}
+        />
+        <Chip label={show ? loc.privacy.hide_qr : loc.privacy.show_qr} icon="qr-code-2" onPress={() => setShow(!show)} />
+      </ChipRow>
+      {show && (
+        <View style={styles.qr} onLayout={e => setWidth(Math.min(420, Math.floor(e.nativeEvent.layout.width - 24)))}>
+          {width > 0 && <QRCode value={address} size={width} isLogoRendered={false} ecl="L" isMenuAvailable={false} />}
+        </View>
+      )}
+      <Hint>{loc.privacy.address_hint}</Hint>
+    </Card>
+  );
+}
+
+function Session({ wallet, account, close }: { wallet: PrivacyWallet; account: number; close: () => void }) {
+  const pool = useSeldon(wallet, account);
+  const p = useSettingsPalette();
+  const [area, setArea] = useState<'pay' | 'address' | 'activity' | 'review'>('pay');
+  const [limit, setLimit] = useState(20);
+  const [txid, setTxid] = useState('');
+  const keyboard = useScrollAboveKeyboard(true);
+  const payment = pool.preview ?? pool.pending;
+  const snap = pool.snapshot;
+  const status = pool.phase || (snap ? loc.privacy.block + ' ' + snap.tip.height : loc.privacy.badge_locked);
+  useEffect(() => {
+    if (pool.error || payment) keyboard.scrollRef.current?.scrollTo({ y: 0 });
+  }, [pool.error, payment, keyboard.scrollRef]);
   return (
     <ScrollView
       ref={keyboard.scrollRef}
       style={[styles.flex, { backgroundColor: p.ground, marginBottom: keyboard.bottomInset }]}
       contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false}
       onLayout={keyboard.onLayout}
       onScroll={keyboard.onScroll}
-      scrollEventThrottle={16}
+      keyboardShouldPersistTaps="handled"
     >
       <Card testID="PrivacyHero">
-        <View style={styles.head}>
+        <View style={styles.row}>
           <SettingsIconCircle icon="shield" />
-          <View style={styles.headTexts}>
-            <View style={styles.titleRow}>
-              <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">
-                {loc.privacy.title}
-              </Text>
-              <SettingsBadge label="TEST" />
-            </View>
-            <SettingsStatusLine tone={state.tone} text={stateLine} busy={busy} compact testID="PrivacyState" />
-          </View>
+          <Text style={[styles.title, { color: p.ink }]}>Seldon · {account}</Text>
+          <SettingsBadge label="TEST" />
         </View>
-        {/* Out of the way in the corner: the advanced settings are seldom needed. */}
-        <Pressable
-          onPress={() => setSettings(true)}
-          accessibilityRole="button"
-          accessibilityLabel={loc.privacy.settings}
-          hitSlop={8}
-          testID="PrivacySettings"
-          style={({ pressed }) => [styles.gear, pressed && styles.pressed]}
-        >
-          <Icon name="settings" type="material" size={20} color={p.mutedOnCard} />
-        </Pressable>
-
-        {pools.length > 1 ? (
-          <ChipRow>
-            {pools.map(entry => (
-              <Chip
-                key={entry.id}
-                label={poolLabel(entry.id)}
-                active={entry.id === poolId}
-                disabled={busy || pending}
-                onPress={() => onPool(entry.id)}
-                testID={`PrivacyPool-${entry.id}`}
-              />
-            ))}
-          </ChipRow>
-        ) : null}
-
-        <View style={[styles.balanceBlock, { borderTopColor: p.divider }]}>
-          <Label>{`${loc.privacy.private_balance} · ${runtime.generation}`}</Label>
-          <Text
-            style={[styles.balance, { color: summary ? p.ink : p.mutedOnCard }]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            testID="PrivacyBalance"
-          >
-            {summary ? `${formatXna(summary.balanceAtomic)} ${unit}` : '— —'}
-          </Text>
-          {summary ? (
-            <Hint
-              lines={1}
-            >{`${loc.privacy.available} ${formatXna(summary.spendableAtomic)} ${unit} · ${summary.notes.length} ${loc.privacy.notes_count}`}</Hint>
-          ) : (
-            <Hint>{loc.privacy.locked_hint}</Hint>
+        <SettingsStatusLine tone={pool.error ? 'fail' : snap ? 'ok' : 'idle'} text={status} busy={pool.busy} testID="PrivacyState" />
+        {snap && <InfoRow label={loc.privacy.private_balance} value={xna(snap.balance.confirmed)} />}
+        <ChipRow>
+          {!!pool.address && !pool.preview && (
+            <Chip label={loc.privacy.refresh} icon="refresh" disabled={pool.busy} onPress={pool.refresh} />
           )}
-          {summary?.status ? <ScanState status={summary.status} searching={pool.sync.syncing} /> : null}
-        </View>
-
-        {pool.open ? null : progress}
-        {!pool.open ? (
-          <PrimaryButton
-            title={loc.privacy.open_wallet}
-            icon="lock-open"
-            onPress={unlock}
-            disabled={!pool.valid}
-            busy={busy}
-            testID="PrivacyOpen"
-          />
-        ) : null}
-        {pool.blockedReason ? <ErrorBox message={pool.blockedReason} /> : null}
-        {pool.open ? null : error}
+          <Chip label={loc.privacy.lock} icon="lock" onPress={close} />
+        </ChipRow>
+        {!!pool.error && <ErrorBox message={pool.error} />}
       </Card>
-
-      {pool.open && !pool.historyReady ? (
-        <View style={[styles.notice, { backgroundColor: p.warnBg, borderColor: p.warnBorder }]} accessibilityLiveRegion="polite">
-          <View style={styles.noticeHead}>
-            <View style={[styles.noticeIcon, { backgroundColor: p.warnIconBg }]}>
-              <Icon name="history" type="material" size={20} color={p.accentText} />
-            </View>
-            <Text style={[styles.noticeText, { color: p.ink }]}>{loc.privacy.no_history}</Text>
-          </View>
-          <View style={styles.noticeButtons}>
-            <View style={styles.flex}>
-              <SettingsButton
-                title={loc.privacy.restore_backup}
-                onPress={() => setSettings(true)}
-                disabled={busy}
-                variant="secondary"
-                icon="restore"
-              />
-            </View>
-            <View style={styles.flex}>
-              <SettingsButton title={loc.privacy.new_history} onPress={startNewHistory} disabled={busy} icon="add" />
-            </View>
-          </View>
-        </View>
-      ) : null}
-
-      {pool.open ? (
-        <SettingsSegmented<PrivacyArea>
-          segments={[
-            { value: 'operations', label: loc.privacy.operations, icon: 'swap-vert', testID: 'PrivacyAreaOperations' },
-            { value: 'address', label: loc.privacy.area_address, icon: 'qr-code-2', testID: 'PrivacyAreaAddress' },
-            { value: 'activity', label: loc.privacy.activity, icon: 'history', testID: 'PrivacyAreaActivity' },
-          ]}
-          value={area}
-          onChange={setArea}
-          testID="PrivacyAreas"
-        />
-      ) : null}
-
-      {pool.open && area === 'address' ? (
-        <View>
-          <Card testID="PrivacyAddressCard">
-            <Label>{loc.privacy.private_address}</Label>
-            <Text style={[styles.address, { color: address ? p.ink : p.mutedOnCard }]} selectable testID="PrivacyAddress">
-              {address || '—'}
-            </Text>
-            <View style={styles.actions}>
-              <SettingsPillButton
-                icon={copied ? 'check' : 'content-copy'}
-                title={copied ? loc.privacy.copied : loc.privacy.copy}
-                onPress={copyAddress}
-                disabled={!address}
-                testID="PrivacyCopyAddress"
-              />
-              <SettingsPillButton
-                icon="qr-code-2"
-                title={showQr ? loc.privacy.hide_qr : loc.privacy.show_qr}
-                onPress={() => setShowQr(value => !value)}
-                disabled={!address}
-                testID="PrivacyToggleQr"
-              />
-              <SettingsPillButton
-                icon="autorenew"
-                title={loc.privacy.new_address}
-                onPress={newAddress}
-                disabled={busy || !pool.historyReady}
-                testID="PrivacyNewAddress"
-              />
-            </View>
-            {showQr && address ? (
-              <View style={[styles.qrPanel, { backgroundColor: p.ground }]} onLayout={event => setQrSpace(event.nativeEvent.layout.width)}>
-                {qrSize > 0 ? (
-                  <View style={styles.qrTile} accessible accessibilityLabel={`${loc.privacy.show_qr}: ${address}`} testID="PrivacyQr">
-                    <QrStaggerReveal size={qrSize} maskColor="#FFFFFF" runKey={`${address}|${qrSize}`}>
-                      <QRCode value={address} size={qrSize} />
-                    </QrStaggerReveal>
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-          </Card>
-        </View>
-      ) : null}
-
-      {pool.open && area === 'operations' ? (
-        <View onLayout={event => (operationsY.current = event.nativeEvent.layout.y)}>
-          <C6OperationsPanel
-            wallet={wallet}
-            pool={pool}
-            ops={ops}
-            progress={progress}
-            error={error}
-            onReveal={revealStep}
-            onShowActivity={() => setArea('activity')}
-          />
-        </View>
-      ) : null}
-
-      {pool.open && area === 'activity' && !pool.operations.length ? (
-        <Card testID="PrivacyActivityEmpty">
-          <View style={styles.emptyRow}>
-            <SettingsIconCircle icon="history" muted />
-            <Text style={[styles.emptyText, { color: p.mutedOnCard }]}>{loc.privacy.activity_empty}</Text>
-          </View>
-        </Card>
-      ) : null}
-
-      {pool.open && area === 'activity' && pool.operations.length ? (
-        <View>
-          <SettingsCard testID="PrivacyActivity">
-            {pool.operations
-              .slice()
-              .reverse()
-              .slice(0, 8)
-              .map((op, index) => {
-                const canResume = !op.outcome && op.phase === 'prepared' && !published.has(op.txid ?? '');
-                const canRelease = !op.outcome && op.phase === 'draft';
-                const status = opStatus(op);
-                return (
-                  <View
-                    key={op.id}
-                    style={[styles.activityRow, index > 0 && { borderTopWidth: StyleSheet.hairlineWidth * 2, borderTopColor: p.divider }]}
-                  >
-                    <SettingsIconCircle icon={ACTION_ICON[op.action] ?? 'sync-alt'} muted={!!op.outcome} />
-                    <View style={styles.flex} accessible accessibilityLabel={`${actionLabel(op.action)}, ${status}`}>
-                      <Text style={[styles.activityTitle, { color: p.ink }]}>{actionLabel(op.action)}</Text>
-                      <Text style={[styles.activityStatus, { color: p.mutedOnCard }]} numberOfLines={1}>
-                        {status}
-                      </Text>
-                      <Text style={[styles.activityId, { color: p.mutedOnCard }]} numberOfLines={1} ellipsizeMode="middle">
-                        {op.txid ?? op.id}
-                      </Text>
-                    </View>
-                    {canResume ? (
+      {!!pool.address && (
+        <>
+          {!pool.preview && (
+            <ChipRow>
+              <Chip label={loc.privacy.operations} active={area === 'pay'} disabled={pool.busy} onPress={() => setArea('pay')} />
+              <Chip label={loc.privacy.area_address} active={area === 'address'} disabled={pool.busy} onPress={() => setArea('address')} />
+              <Chip label={loc.privacy.activity} active={area === 'activity'} disabled={pool.busy} onPress={() => setArea('activity')} />
+              <Chip label={loc.privacy.disclosures} active={area === 'review'} disabled={pool.busy} onPress={() => setArea('review')} />
+            </ChipRow>
+          )}
+          {area === 'address' && <Address address={pool.address} />}
+          {area === 'pay' &&
+            (payment ? <Review pool={pool} payment={payment} close={close} /> : <Operations pool={pool} wallet={wallet} />)}
+          {area === 'activity' && snap && (
+            <>
+              {!snap.receipts.length && <Hint>{loc.privacy.activity_empty}</Hint>}
+              {snap.receipts.slice(0, limit).map((r, i) => (
+                <Card key={r.txid + i}>
+                  <InfoRow label={r.spent_by ? loc.privacy.spent : loc.privacy.available} value={xna(r.amount)} />
+                  <InfoRow label={loc.privacy.confirmations} value={String(r.confirmations)} />
+                  <InfoRow label="TXID" value={r.txid} mono />
+                  {!!r.spent_by && <InfoRow label={loc.privacy.spent + ' · TXID'} value={r.spent_by} mono />}
+                  <ChipRow>
+                    <Chip label={loc.privacy.copy_txid} onPress={() => setSensitiveClipboardString(r.txid)} />
+                    {!!r.spent_by && (
                       <Chip
-                        label={loc.privacy.resume}
-                        icon="play-arrow"
-                        disabled={busy || pending}
+                        label={loc.privacy.check_spend}
                         onPress={() => {
-                          // Its review comes up in the operations.
-                          setArea('operations');
-                          ops.resumeXna(op.id);
+                          setTxid(r.spent_by);
+                          setArea('review');
+                          keyboard.scrollRef.current?.scrollTo({ y: 0 });
                         }}
                       />
-                    ) : null}
-                    {canRelease ? (
-                      <Chip label={loc.privacy.release} icon="undo" disabled={busy} onPress={() => ops.releaseDraft(op.id)} />
-                    ) : null}
-                  </View>
-                );
-              })}
-          </SettingsCard>
-        </View>
-      ) : null}
-
-      <C6SettingsSheet
-        visible={settings}
-        onClose={() => setSettings(false)}
-        runtime={runtime}
-        pool={pool}
-        zkPassphrase={zkPassphrase}
-        onZkPassphrase={setZkPassphrase}
-        onLock={lock}
-        backupName={`neurai-${runtime.generation.toLowerCase()}-private.encrypted.json`}
-      />
+                    )}
+                  </ChipRow>
+                </Card>
+              ))}
+              {limit < snap.receipts.length && <OutlineButton title={loc.privacy.more} onPress={() => setLimit(limit + 20)} />}
+            </>
+          )}
+          {area === 'review' && <DisclosurePanel pool={pool} initialTxid={txid} />}
+        </>
+      )}
     </ScrollView>
   );
 }
 
-/**
- * `hidden`: the section stays mounted behind another wallet tab or screen so an
- * opened private wallet stays open; meanwhile its background scans wait.
- */
 export default function PrivacySection({ walletID, hidden = false }: { walletID: string; hidden?: boolean }) {
-  // The wallet itself, not the screen's subscription proxy: that proxy is
-  // replaced after every transaction fetch, which would lock the private wallet.
   const { wallets } = useStorage();
   const found = wallets.find(w => w.getID() === walletID);
-  const wallet = isNeuraiWallet(found) ? (found as unknown as PrivacyWallet) : undefined;
-  const [poolId, setPoolId] = useState<PrivacyPoolId>(DEFAULT_PRIVACY_POOL);
-  // Every pool shown in this tab stays mounted behind the selected one, so a
-  // private wallet opened there stays open; its background scans wait.
-  const [visited, setVisited] = useState<PrivacyPoolId[]>([DEFAULT_PRIVACY_POOL]);
-  const selectPool = useCallback((id: PrivacyPoolId) => {
-    setPoolId(id);
-    setVisited(current => (current.includes(id) ? current : [...current, id]));
-  }, []);
-  const pools = PRIVACY_POOLS.flatMap(p => (p.runtime && visited.includes(p.id) ? [{ id: p.id, runtime: p.runtime }] : []));
+  const [opened, setOpened] = useState(false);
+  const [index, setIndex] = useState('0');
+  const p = useSettingsPalette();
+  useEffect(() => {
+    if (hidden) setOpened(false);
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'background') setOpened(false);
+    });
+    return () => sub.remove();
+  }, [hidden]);
+  if (hidden || !isNeuraiWallet(found) || !supportsSeldon(found)) return null;
+  if (opened)
+    return (
+      <PrivacyHostProvider key={walletID}>
+        <Session wallet={found} account={Number(index)} close={() => setOpened(false)} />
+      </PrivacyHostProvider>
+    );
   return (
-    <PrivacyHostProvider>
-      {wallet
-        ? pools.map(p => (
-            <View key={`${walletID}:${p.runtime.id}`} style={p.id === poolId ? styles.flex : styles.hidden}>
-              <PoolView wallet={wallet} runtime={p.runtime} poolId={p.id} onPool={selectPool} hidden={hidden || p.id !== poolId} />
-            </View>
-          ))
-        : null}
-    </PrivacyHostProvider>
+    <ScrollView
+      style={[styles.flex, { backgroundColor: p.ground }]}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Card>
+        <View style={styles.row}>
+          <SettingsIconCircle icon="shield" />
+          <Text style={[styles.title, { color: p.ink }]}>Seldon v1</Text>
+          <SettingsBadge label="TEST" />
+        </View>
+        <Hint>{loc.privacy.test_warning}</Hint>
+        <Field label={loc.privacy.account} value={index} onChangeText={setIndex} keyboardType="number-pad" labelRight="0 – 63" />
+        <Hint>{loc.privacy.account_hint}</Hint>
+        <PrimaryButton
+          title={loc.privacy.open_wallet}
+          disabled={!/^(0|[1-9]\d?)$/.test(index) || Number(index) > 63}
+          onPress={() => setOpened(true)}
+          testID="PrivacyOpen"
+        />
+      </Card>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  hidden: { display: 'none' },
-  content: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 24, rowGap: 20 },
-  pressed: { opacity: 0.6 },
-  head: { flexDirection: 'row', alignItems: 'center', columnGap: 12, paddingRight: 28 },
-  gear: { position: 'absolute', top: 8, right: 8, width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  emptyRow: { flexDirection: 'row', alignItems: 'center', columnGap: 12 },
-  emptyText: { flex: 1, fontSize: 14, lineHeight: 20 },
-  headTexts: { flex: 1, rowGap: 4 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 8, rowGap: 4 },
-  title: { fontSize: 18, fontWeight: '700' },
-  balanceBlock: { borderTopWidth: StyleSheet.hairlineWidth * 2, paddingTop: 14, rowGap: 4 },
-  balance: { fontSize: 32, fontWeight: '700', letterSpacing: -0.5 },
-  states: { rowGap: 4, paddingTop: 6 },
-  notice: { borderRadius: 24, borderWidth: 1, padding: 16, rowGap: 14 },
-  noticeHead: { flexDirection: 'row', alignItems: 'flex-start', columnGap: 12 },
-  noticeIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  noticeText: { flex: 1, fontSize: 14, lineHeight: 20 },
-  noticeButtons: { flexDirection: 'row', columnGap: 10 },
-  address: { fontFamily: 'monospace', fontSize: 14, lineHeight: 20 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  qrPanel: { alignItems: 'center', borderRadius: 20, padding: QR_PANEL_PAD },
-  qrTile: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: QR_TILE_PAD },
-  activityRow: { flexDirection: 'row', alignItems: 'center', columnGap: 12, minHeight: 68, paddingVertical: 10 },
-  activityTitle: { fontSize: 15, fontWeight: '600' },
-  activityStatus: { fontSize: 13, marginTop: 1 },
-  activityId: { fontSize: 11, fontFamily: 'monospace', marginTop: 1 },
+  content: { padding: 16, rowGap: 14, paddingBottom: 36 },
+  row: { flexDirection: 'row', alignItems: 'center', columnGap: 12 },
+  title: { flex: 1, fontSize: 20, fontWeight: '700' },
+  code: { fontFamily: 'monospace', fontSize: 13 },
+  qr: { alignItems: 'center', backgroundColor: '#ffffff', padding: 12, borderRadius: 16 },
 });

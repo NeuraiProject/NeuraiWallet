@@ -1,179 +1,113 @@
-/**
- * App side of the privacy WebView bridge.
- *
- * Transport-agnostic: the WebView component feeds `receive()` with the strings
- * the page posts and provides `send()`; tests drive it with a headless browser.
- * Each pool worker is exposed as a `Worker`-like object, which is what
- * `C7WorkerClient` from `@neuraiproject/neurai-privacy/client` expects.
- */
+import { PROFILE, type LocalWallet, type Rpc } from '@neuraiproject/neurai-privacy';
+import type { AppMessage, HostMessage, Operation } from './protocol';
 
-import { decodeBridgeMessage, encodeBridgeMessage } from './codec';
-import type { AppToHostMessage, HostCallName, HostToAppMessage, PoolWorkerConfig } from './protocol';
+const hash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
-export interface HostTransport {
-  send(text: string): void;
+/** Only the six public queries needed by LocalWallet.sync can leave the worker. */
+export function publicQuery(method: string, params: unknown[]): boolean {
+  if (!Array.isArray(params)) return false;
+  const [first, second] = params;
+  switch (method) {
+    case 'getblockchaininfo':
+    case 'getbestblockhash':
+      return params.length === 0;
+    case 'getseldonstate':
+      return params.length === 1 && first === PROFILE;
+    case 'getblockhash':
+      return params.length === 1 && Number.isSafeInteger(first) && Number(first) >= 0;
+    case 'getblock':
+      return params.length === 2 && hash(first) && second === 2;
+    case 'getrawtransaction':
+      return params.length === 2 && hash(first) && second === false;
+    default:
+      return false;
+  }
 }
 
-/** Returns `length` bytes of a pinned proving file from `offset`, base64-encoded; an empty string at the end. */
-export type ArtifactReader = (path: string, offset: number, length: number) => Promise<string>;
-
-type WorkerEventHandler = ((event: { data: unknown }) => void) | null;
-type WorkerErrorHandler = ((event: { message: string; preventDefault?: () => void }) => void) | null;
-
-/** The subset of `Worker` used by `C7WorkerClient`. */
-export interface BridgedWorker {
-  onmessage: WorkerEventHandler;
-  onerror: WorkerErrorHandler;
-  onmessageerror: WorkerEventHandler;
-  postMessage(data: unknown): void;
-  terminate(): void;
-}
-
-interface Channel {
-  worker: BridgedWorker;
-  readArtifact: ArtifactReader;
-  closed: boolean;
-}
-
-let nextChannel = 0;
-
+/** One transport per WebView. A crash or reload invalidates the entire session. */
 export class PrivacyHostBridge {
   private ready = false;
   private disposed = false;
-  private queue: string[] = [];
-  private readonly channels = new Map<string, Channel>();
-  private readonly calls = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-  private nextCall = 0;
-  private readyWaiters: Array<() => void> = [];
-  private readonly transport: HostTransport;
+  private queued: string[] = [];
+  private rpc?: Rpc;
+  private nextId = 0;
+  private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 
-  constructor(transport: HostTransport) {
+  private readonly transport: { send(text: string): void };
+
+  constructor(transport: { send(text: string): void }) {
     this.transport = transport;
   }
 
-  /** Resolves once the page has loaded its scripts. */
-  whenReady(): Promise<void> {
-    if (this.ready) return Promise.resolve();
-    return new Promise(resolve => this.readyWaiters.push(resolve));
+  open(seed: Uint8Array, accounts: number, rpc: Rpc) {
+    this.rpc = rpc;
+    return this.invoke('open', [Array.from(seed), accounts]);
   }
 
-  /** Feed a string posted by the page. */
-  receive(text: string): void {
-    if (this.disposed) return;
-    let message: HostToAppMessage;
-    try {
-      message = decodeBridgeMessage<HostToAppMessage>(text);
-    } catch {
-      return;
-    }
-    switch (message.k) {
-      case 'ready':
-        // A second `ready` means the page was reloaded: its workers are gone.
-        if (this.ready) this.failAll('The privacy engine restarted; open the private wallet again');
-        this.ready = true;
-        for (const queued of this.queue.splice(0)) this.transport.send(queued);
-        for (const waiter of this.readyWaiters.splice(0)) waiter();
-        return;
-      case 'from-worker': {
-        const channel = this.channels.get(message.ch);
-        if (channel && !channel.closed) channel.worker.onmessage?.({ data: message.data });
-        return;
-      }
-      case 'worker-error':
-        this.failChannel(message.ch, message.message || 'Privacy worker stopped');
-        return;
-      case 'artifact-read':
-        void this.serveArtifact(message.ch, message.id, message.path, message.offset, message.length);
-        return;
-      case 'call-result': {
-        const call = this.calls.get(message.id);
-        if (!call) return;
-        this.calls.delete(message.id);
-        if (message.error !== undefined) call.reject(new Error(message.error));
-        else call.resolve(message.result);
-      }
-    }
+  call<K extends keyof LocalWallet>(method: K, ...args: K extends 'sync' ? [] : Parameters<LocalWallet[K]>) {
+    return this.invoke(method, args) as Promise<Awaited<ReturnType<LocalWallet[K]>>>;
   }
 
-  /** The WebView renderer died: every worker and pending call is lost. */
-  crashed(reason = 'The privacy engine stopped'): void {
-    this.ready = false;
-    this.failAll(reason);
-  }
-
-  /** Start a pool worker inside the page. */
-  createWorker(config: PoolWorkerConfig, readArtifact: ArtifactReader): BridgedWorker {
-    const ch = `c${++nextChannel}`;
-    const worker: BridgedWorker = {
-      onmessage: null,
-      onerror: null,
-      onmessageerror: null,
-      postMessage: (data: unknown) => {
-        const channel = this.channels.get(ch);
-        if (!channel || channel.closed) throw new Error('Privacy worker terminated');
-        this.post({ k: 'to-worker', ch, data });
-      },
-      terminate: () => {
-        const channel = this.channels.get(ch);
-        if (!channel || channel.closed) return;
-        channel.closed = true;
-        this.channels.delete(ch);
-        if (!this.disposed) this.post({ k: 'stop', ch });
-      },
-    };
-    this.channels.set(ch, { worker, readArtifact, closed: false });
-    this.post({ k: 'start', ch, config });
-    return worker;
-  }
-
-  /** Run one of the page's helper functions (Argon2id vaults). */
-  call<T = unknown>(fn: HostCallName, args: unknown[]): Promise<T> {
-    if (this.disposed) return Promise.reject(new Error('Privacy engine closed'));
-    const id = ++this.nextCall;
-    return new Promise<T>((resolve, reject) => {
-      this.calls.set(id, { resolve: resolve as (value: unknown) => void, reject });
-      this.post({ k: 'call', id, fn, args });
+  private invoke(method: Operation, args: unknown[]) {
+    return new Promise<unknown>((resolve, reject) => {
+      if (this.disposed) throw new Error('Seldon session closed');
+      const id = ++this.nextId;
+      this.pending.set(id, { resolve, reject });
+      this.post({ id, method, args });
     });
   }
 
-  dispose(): void {
+  private post(message: AppMessage) {
     if (this.disposed) return;
-    this.failAll('Privacy engine closed');
-    this.disposed = true;
-    this.queue = [];
-  }
-
-  private post(message: AppToHostMessage): void {
-    if (this.disposed) throw new Error('Privacy engine closed');
-    const text = encodeBridgeMessage(message);
+    const text = JSON.stringify(message);
     if (this.ready) this.transport.send(text);
-    else this.queue.push(text);
+    else this.queued.push(text);
   }
 
-  private async serveArtifact(ch: string, id: number, path: string, offset: number, length: number): Promise<void> {
-    const channel = this.channels.get(ch);
-    if (!channel || channel.closed) return;
-    let reply: AppToHostMessage;
+  receive(text: string) {
+    if (this.disposed) return;
+    let message: HostMessage;
     try {
-      const data = await channel.readArtifact(path, offset, length);
-      reply = { k: 'artifact-chunk', ch, id, data: data.length ? data : null };
-    } catch (error) {
-      reply = { k: 'artifact-chunk', ch, id, data: null, error: error instanceof Error ? error.message : String(error) };
+      message = JSON.parse(text);
+    } catch {
+      return;
     }
-    if (!channel.closed && !this.disposed) this.post(reply);
+    if (!message || typeof message !== 'object') return;
+    if ('ready' in message) {
+      if (this.ready) return this.crashed();
+      this.ready = true;
+      for (const queued of this.queued.splice(0)) this.transport.send(queued);
+    } else if ('stopped' in message) {
+      this.crashed();
+    } else if ('request' in message) {
+      this.serve(message);
+    } else {
+      const task = this.pending.get(message.id);
+      this.pending.delete(message.id);
+      if (message.error) task?.reject(new Error('Seldon worker operation failed'));
+      else task?.resolve(message.result);
+    }
   }
 
-  private failChannel(ch: string, message: string): void {
-    const channel = this.channels.get(ch);
-    if (!channel || channel.closed) return;
-    channel.closed = true;
-    this.channels.delete(ch);
-    channel.worker.onerror?.({ message });
+  private async serve({ request, method, params }: Extract<HostMessage, { request: number }>) {
+    try {
+      if (!this.rpc || !publicQuery(method, params)) throw new Error('Unsupported chain query');
+      this.post({ request, result: await this.rpc(method, params) });
+    } catch {
+      this.post({ request, error: true });
+    }
   }
 
-  private failAll(message: string): void {
-    for (const ch of [...this.channels.keys()]) this.failChannel(ch, message);
-    for (const call of this.calls.values()) call.reject(new Error(message));
-    this.calls.clear();
+  crashed(reason = 'Seldon worker stopped') {
+    this.disposed = true;
+    this.rpc = undefined;
+    this.queued = [];
+    for (const call of this.pending.values()) call.reject(new Error(reason));
+    this.pending.clear();
+  }
+
+  dispose() {
+    if (this.ready) this.post({ id: ++this.nextId, method: 'close', args: [] });
+    this.crashed('Seldon session closed');
   }
 }

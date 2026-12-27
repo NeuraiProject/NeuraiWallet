@@ -316,6 +316,11 @@ function inspectCancellation(
 export function inspectSignPsbt(params: unknown, wallet: PsbtWallet, testnet: boolean): PsbtInspection {
   const request = parseParams(params);
   const psbt = readPsbt(request.psbt);
+  // The private destination of a deposit cannot be established from its
+  // public carrier. Only the local Seldon worker may supply that template.
+  if (psbt.unsignedTx.outputs.some(o => /^6a4d....534c4431/i.test(o.scriptPubKeyHex))) {
+    throw invalid('Prepare Seldon transactions in the private wallet');
+  }
   const inputCount = psbt.unsignedTx.inputs.length;
 
   const cancellations: PsbtCancellation[] = [];

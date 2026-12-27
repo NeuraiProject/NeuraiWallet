@@ -3,7 +3,7 @@
  *
  * The wallet history comes from address deltas, which say nothing about the
  * pool, so the app records the kind of every pool transaction it learns about:
- * the operations of an opened private wallet journal and the coins it publishes
+ * the Seldon operations it broadcasts and the coins it publishes
  * for the pool (funding coins). Kept per wallet in
  * AsyncStorage; losing it only drops the icons.
  */
@@ -13,7 +13,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 
 export type PrivacyTxKind = 'deposit' | 'withdraw' | 'other';
 
-export const PRIVACY_TX_TAGS_PREFIX = 'neurai_privacy_tx_tags_v1_';
+export const PRIVACY_TX_TAGS_PREFIX = 'neurai_seldon_tx_tags_v1_';
 
 /** Oldest tags are dropped beyond this many per wallet. */
 const MAX_TAGS = 2000;
@@ -33,7 +33,7 @@ const subscribe = (listener: () => void) => {
   };
 };
 
-/** Transaction-list kind of a C6 journal action. */
+/** Transaction-list kind of a Seldon action. */
 export const privacyTxKind = (action: string): PrivacyTxKind =>
   action === 'deposit' ? 'deposit' : action === 'withdraw' ? 'withdraw' : 'other';
 

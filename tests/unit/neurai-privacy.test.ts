@@ -1,386 +1,423 @@
-// C7 privacy pool plumbing: the WebView bridge and its codec, the file CAS
-// store, the pinned pool and proving-file store, and the wallet adapter.
-// The proving worker itself runs in a browser; see privacy-host/e2e.
-
-import { createHash } from 'crypto';
-import { C7WorkerClient } from '@neuraiproject/neurai-privacy/client';
-
-import { decodeBridgeMessage, encodeBridgeMessage } from '../../blue_modules/neurai/privacy/codec';
-import { PrivacyHostBridge } from '../../blue_modules/neurai/privacy/bridge';
-import { shortStage } from '../../blue_modules/neurai/privacy/stages';
-import { autoPoolFee, minimumPoolFee, payablePoolLevels, requiredPoolFee } from '../../blue_modules/neurai/privacy/fees';
-import { C7_XNA_TESTNET, DEFAULT_PRIVACY_POOL, PRIVACY_AVAILABLE, PRIVACY_POOLS } from '../../blue_modules/neurai/privacy/deployment';
+import { readFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
+import React from 'react';
+import TestRenderer, { act } from 'react-test-renderer';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { address } from 'bitcoinjs-lib';
+import { mnemonicToSeedSync } from 'bip39';
+import { computeTxid, createPaymentTransaction, parseTransaction } from '@neuraiproject/neurai-create-transaction';
+import { createLocalWallet, PROFILE, TESTNET, type Rpc } from '@neuraiproject/neurai-privacy';
+import { bip39Seed } from '../../blue_modules/neurai/depinMsg';
+import { PrivacyHostBridge, publicQuery } from '../../blue_modules/neurai/privacy/bridge';
+import { SeldonChain } from '../../blue_modules/neurai/privacy/chain';
+import { privateReader, reviewAccount, verifyDisclosure } from '../../blue_modules/neurai/privacy/disclosure';
+import { PendingPayment } from '../../blue_modules/neurai/privacy/pending';
+import { PRIVACY_TX_TAGS_PREFIX, privacyTxKind, tagPrivacyTxs } from '../../blue_modules/neurai/privacy/txTags';
+import {
+  exactCoin,
+  fundingAddresses,
+  payoutScript,
+  SELDON_POOL_ID,
+  signDeposit,
+  supportsSeldon,
+  terms,
+  type PoolRpc,
+} from '../../blue_modules/neurai/privacy/wallet';
 import { NeuraiHDWallet } from '../../class/wallets/neurai-hd-wallet';
+import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
 import { NeuraiPQWallet } from '../../class/wallets/neurai-pq-wallet';
 import { NeuraiHardwareWallet } from '../../class/wallets/neurai-hardware-wallet';
-import { NeuraiECDSAWallet } from '../../class/wallets/neurai-ecdsa-wallet';
-import { c6BlockedReason, c6Family, createPrivacyRpc } from '../../blue_modules/neurai/privacy/wallet';
-import { PRIVACY_TX_TAGS_PREFIX, privacyTxKind, tagPrivacyTxs } from '../../blue_modules/neurai/privacy/txTags';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useSeldon } from '../../hooks/useSeldon';
+import { usePrivacyHost } from '../../components/privacy/PrivacyHost';
 
-// In-memory react-native-fs: enough for the store and the proving-file store.
-const files = new Map<string, Buffer>();
-const downloads: Array<{ fromUrl: string; toFile: string }> = [];
-let served: Record<string, Buffer> = {};
-jest.mock('react-native-fs', () => ({
-  DocumentDirectoryPath: '/docs',
-  mkdir: jest.fn(async () => undefined),
-  exists: jest.fn(async (path: string) => files.has(path)),
-  readFile: jest.fn(async (path: string) => {
-    const file = files.get(path);
-    if (!file) throw new Error('ENOENT ' + path);
-    return file.toString('utf8');
-  }),
-  writeFile: jest.fn(async (path: string, value: string) => {
-    files.set(path, Buffer.from(value, 'utf8'));
-  }),
-  moveFile: jest.fn(async (from: string, to: string) => {
-    files.set(to, files.get(from)!);
-    files.delete(from);
-  }),
-  unlink: jest.fn(async (path: string) => {
-    for (const key of [...files.keys()]) if (key === path || key.startsWith(path + '/')) files.delete(key);
-  }),
-  stat: jest.fn(async (path: string) => {
-    const file = files.get(path);
-    if (!file) throw new Error('ENOENT ' + path);
-    return { isFile: () => true, size: file.length };
-  }),
-  hash: jest.fn(async (path: string) => createHash('sha256').update(files.get(path)!).digest('hex')),
-  read: jest.fn(async (path: string, length: number, position: number) =>
-    files
-      .get(path)!
-      .subarray(position, position + length)
-      .toString('base64'),
-  ),
-  downloadFile: jest.fn((options: { fromUrl: string; toFile: string }) => {
-    downloads.push(options);
-    const name = decodeURIComponent(options.fromUrl.split('/').pop()!);
-    const body = served[name];
-    if (body) files.set(options.toFile, body);
-    return { jobId: 1, promise: Promise.resolve({ statusCode: body ? 200 : 404, bytesWritten: body?.length ?? 0 }) };
-  }),
-}));
+jest.mock('../../components/privacy/PrivacyHost', () => ({ usePrivacyHost: jest.fn() }));
+jest.mock('../../hooks/context/useStorage', () => ({ useStorage: () => ({ saveToDisk: async () => {} }) }));
 
-// eslint-disable-next-line import/first
-import { C6ArtifactStore } from '../../blue_modules/neurai/privacy/artifacts';
-// eslint-disable-next-line import/first
-import { FileCasStore } from '../../blue_modules/neurai/privacy/store';
+const words = 'result pact model attract result puzzle final boss private educate luggage era';
+const id = 'ab'.repeat(32);
+const seed = mnemonicToSeedSync(words);
+const wasm = readFileSync(require.resolve('@neuraiproject/neurai-privacy/seldon.wasm'));
+const wallet = NeuraiECDSAWallet.forNetwork('testnet', words);
+const activePool = { protocol: 'Seldon', version: 1, profile: PROFILE, active: true };
+const mockState: Rpc = async (method, params) => {
+  switch (method) {
+    case 'getblockchaininfo':
+      return { chain: 'test', seldon: { activation_height: 10, active_for_next_block: true, active_at_tip: true } };
+    case 'getseldonstate':
+      return { ...activePool, height: 10, blockhash: id };
+    case 'getblockhash':
+      return params[0] === 0 ? TESTNET : params[0] === 9 ? 'bc'.repeat(32) : id;
+    case 'getbestblockhash':
+      return id;
+    case 'getblock':
+      return { height: 10, hash: id, previousblockhash: 'bc'.repeat(32), tx: [] };
+    default:
+      throw new Error('Unexpected public method ' + method);
+  }
+};
+beforeAll(() => {
+  if (!globalThis.crypto?.getRandomValues) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+});
 
-const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+describe('Seldon testnet boundary', () => {
+  it('keeps mainnet and devices out, and excludes Legacy from direct funding and payout', async () => {
+    const legacy = NeuraiHDWallet.forNetwork('testnet', words);
+    expect(supportsSeldon(legacy)).toBe(true);
+    expect(supportsSeldon(wallet)).toBe(true);
+    expect(supportsSeldon(new NeuraiHardwareWallet())).toBe(false);
+    expect(supportsSeldon(NeuraiPQWallet.forNetwork('mainnet', words))).toBe(false);
+    await expect(fundingAddresses(legacy, false)).rejects.toThrow();
+    const old = await legacy.getStaticReceiveAddress();
+    expect(() => payoutScript(old)).toThrow();
+    const main = await NeuraiECDSAWallet.forNetwork('mainnet', words).getStaticReceiveAddress();
+    expect(() => payoutScript(main)).toThrow();
+    expect(payoutScript(address.toBase58Check(Buffer.alloc(20, 1), 196))).toBe('a914' + '01'.repeat(20) + '87');
+    expect(payoutScript(await wallet.getStaticReceiveAddress())).toMatch(/^5320/);
+    expect(payoutScript(await NeuraiPQWallet.forNetwork('testnet', words).getStaticReceiveAddress())).toMatch(/^5220/);
+  });
+  it('uses the same normalized BIP39 words as DePIN and preserves passphrase spacing', () => {
+    expect(Buffer.from(bip39Seed('  ' + words.toUpperCase().replace(/ /g, '   '), ' A '))).toEqual(mnemonicToSeedSync(words, ' A '));
+    expect(Buffer.from(bip39Seed(words, 'A'))).not.toEqual(mnemonicToSeedSync(words, ' A '));
+  });
+  it('accepts fractional XNA and only the five fee levels, with exact base units', () => {
+    expect(terms('0,00000001', '10000000')).toEqual({ amount: '1', total: '10000001' });
+    expect(terms('90071992.54740993', '160000000').amount).toBe('9007199254740993');
+    for (const amount of ['0', '-1', '1.000000001', '1e2', '21000000000']) expect(() => terms(amount, '10000000')).toThrow();
+    expect(() => terms('1', '10000')).toThrow();
+  });
+  it.each([
+    ['ECDSA', wallet],
+    ['PQ', NeuraiPQWallet.forNetwork('testnet', words)],
+  ] as const)(
+    'checks outpoint, unspent script, amount and carrier before signing a real local %s deposit',
+    async (_kind, source) => {
+      const owner = await source.getStaticReceiveAddress();
+      const previousTx = createPaymentTransaction({
+        inputs: [{ txid: id, vout: 1 }],
+        payments: [{ address: owner, valueSats: 110000000n }],
+      }).rawTx;
+      const script = payoutScript(owner);
+      const txid = computeTxid(previousTx);
+      const rows = jest
+        .spyOn(source, 'listOwnUtxos')
+        .mockResolvedValue([{ address: owner, assetName: 'XNA', txid, outputIndex: 0, script, satoshis: '110000000' }]);
+      const status = { confirmations: 0, scriptPubKey: { hex: script } };
+      const rpc = (async (method: string) => (method === 'gettxout' ? status : previousTx)) as PoolRpc;
+      expect(await exactCoin(source, rpc, '110000000')).toBeNull();
+      status.confirmations = 2;
+      const funding = await exactCoin(source, rpc, '110000000');
+      expect(funding?.previousTx).toBe(previousTx);
+      const local = await createLocalWallet({ seed, wasm });
+      const signer = jest.spyOn(source, 'getSigningKey');
+      try {
+        await local.sync(mockState);
+        const template = local.prepareDeposit(previousTx, 0, '100000000', '10000000');
+        await expect(signDeposit(source, template, funding!, '100000001', '10000000')).rejects.toThrow();
+        expect(signer).not.toHaveBeenCalled();
+        const raw = await signDeposit(source, template, funding!, '100000000', '10000000');
+        const signed = parseTransaction(raw);
+        expect(signed.inputs[0].witness?.length).toBeGreaterThan(0);
+        expect(signed.outputs).toEqual(parseTransaction(template).outputs);
+      } finally {
+        rows.mockRestore();
+        signer.mockRestore();
+        local.close();
+      }
+    },
+    60000,
+  );
+});
 
-describe('bridge codec', () => {
-  it('round-trips bytes, bigints and plain JSON exactly', () => {
-    const message = {
-      k: 'from-worker',
-      data: {
-        packet: Uint8Array.from([0, 1, 254, 255]),
-        nested: [{ cm: new Uint8Array(32).fill(7) }],
-        amount: 12345678901234567890n,
-        buffer: Uint8Array.from([9, 8]).buffer,
-        node: Buffer.from('cafe', 'hex'),
-        text: 'quote " and   line',
-        nothing: null,
-      },
+describe('Seldon transport', () => {
+  it('recovers a lost broadcast response on reopen and clears the pending deposit only on the confirmed branch', async () => {
+    const owner = await wallet.getStaticReceiveAddress();
+    const previousTx = createPaymentTransaction({
+      inputs: [{ txid: id, vout: 2 }],
+      payments: [{ address: owner, valueSats: 110000000n }],
+    }).rawTx;
+    const script = payoutScript(owner);
+    const txid = computeTxid(previousTx);
+    const blockhash = 'dc'.repeat(32);
+    let confirmed = false;
+    let stored = '';
+    let broadcast = '';
+    const store = new PendingPayment(seed);
+    const rpc = jest.fn(async (method: string, params: unknown[]) => {
+      if (method === 'gettxout') return { confirmations: 1, scriptPubKey: { hex: script } };
+      if (method === 'getrawtransaction') {
+        if (params[0] === txid) return previousTx;
+        return { hex: broadcast, confirmations: confirmed ? 1 : 0, blockhash };
+      }
+      if (method === 'testmempoolaccept') return [{ txid: computeTxid((params[0] as string[])[0]), allowed: true }];
+      if (method === 'sendrawtransaction') {
+        stored = (await store.load())?.raw ?? '';
+        broadcast = String(params[0]);
+        throw new Error('Dropped reply');
+      }
+      if (confirmed) {
+        if (method === 'getseldonstate') return { ...activePool, height: 11, blockhash };
+        if (method === 'getbestblockhash' || (method === 'getblockhash' && params[0] === 11)) return blockhash;
+        if (method === 'getblock' && params[0] === blockhash)
+          return { height: 11, hash: blockhash, previousblockhash: id, tx: [{ hex: broadcast, txid: computeTxid(broadcast) }] };
+      }
+      return mockState(method, params);
+    });
+    const backend = jest.spyOn(wallet, 'getBackend').mockReturnValue({ kind: 'wss', rpc } as never);
+    const rows = jest
+      .spyOn(wallet, 'listOwnUtxos')
+      .mockResolvedValue([{ address: owner, assetName: 'XNA', txid, outputIndex: 0, script, satoshis: '110000000' }]);
+    let pool!: ReturnType<typeof useSeldon>;
+    let renderer!: TestRenderer.ReactTestRenderer;
+    let local!: Awaited<ReturnType<typeof createLocalWallet>>;
+    function Probe() {
+      // eslint-disable-next-line react-hooks/globals -- expose hook results to the test
+      pool = useSeldon(wallet, 0);
+      return null;
+    }
+    const mount = async () => {
+      local = await createLocalWallet({ seed, wasm });
+      let read!: Rpc;
+      const open = jest.fn(async (bytes: Uint8Array, accounts: number, transport: Rpc) => {
+        expect(Buffer.from(bytes)).toEqual(seed);
+        expect(accounts).toBe(1);
+        read = transport;
+      });
+      const call = async (method: keyof typeof local, ...args: unknown[]) =>
+        method === 'sync' ? local.sync(read) : Reflect.apply(local[method], local, args);
+      jest.mocked(usePrivacyHost).mockReturnValue({ open, call } as unknown as PrivacyHostBridge);
+      await act(async () => {
+        renderer = TestRenderer.create(React.createElement(Probe));
+      });
+      expect(open.mock.calls[0][0].every(b => b === 0)).toBe(true);
+      expect(pool.error).toBe('');
     };
-    const decoded = decodeBridgeMessage<typeof message>(encodeBridgeMessage(message));
-    expect(decoded.data.packet).toEqual(Uint8Array.from([0, 1, 254, 255]));
-    expect(decoded.data.packet).toBeInstanceOf(Uint8Array);
-    expect(decoded.data.nested[0].cm).toEqual(new Uint8Array(32).fill(7));
-    expect(decoded.data.amount).toBe(12345678901234567890n);
-    expect(new Uint8Array(decoded.data.buffer as ArrayBuffer)).toEqual(Uint8Array.from([9, 8]));
-    // A Node Buffer is a Uint8Array: it must not degrade to {type, data}.
-    expect(decoded.data.node).toEqual(Uint8Array.from([0xca, 0xfe]));
-    expect(decoded.data.text).toBe(message.data.text);
-    expect(decoded.data.nothing).toBeNull();
+    const unmount = async () => {
+      await act(async () => renderer.unmount());
+      local.close();
+    };
+    try {
+      await mount();
+      await act(async () => pool.prepare({ action: 'deposit', input: '1', fee: '10000000', destination: pool.address, reusePQ: false }));
+      const payment = pool.preview;
+      expect(payment?.amount).toBe('100000000');
+      expect(broadcast).toBe('');
+      await act(async () => pool.publish());
+      expect(pool.error).toBeTruthy();
+      expect(stored).toBe(payment?.raw);
+      expect(broadcast).toBe(stored);
+      await unmount();
+      await mount();
+      expect(pool.pending).toEqual(payment);
+      confirmed = true;
+      await act(async () => pool.refresh());
+      expect(pool.snapshot?.balance.confirmed).toBe('100000000');
+      expect(wallet.getPrivacyPoolBalance(SELDON_POOL_ID)?.sats).toBe(100000000n);
+      expect(await store.load()).toBeNull();
+      expect(rpc.mock.calls.filter(([m]) => m === 'sendrawtransaction')).toHaveLength(1);
+      rpc.mockRejectedValueOnce(new Error('Offline'));
+      await act(async () => pool.refresh());
+      expect(pool.snapshot).toBeNull();
+      expect(wallet.getPrivacyPoolBalance(SELDON_POOL_ID)).toBeNull();
+    } finally {
+      await unmount();
+      rows.mockRestore();
+      backend.mockRestore();
+      store.close();
+    }
+  }, 60000);
+  it('rejects secret or unexpected arguments and propagates worker closure', async () => {
+    const send = jest.fn();
+    const rpc = jest.fn(mockState);
+    const bridge = new PrivacyHostBridge({ send });
+    const opened = bridge.open(seed, 1, rpc);
+    expect(send).not.toHaveBeenCalled();
+    bridge.receive('{"ready":true}');
+    bridge.receive('{"id":1}');
+    await opened;
+    bridge.receive(JSON.stringify({ request: 2, method: 'importprivateviewkey', params: ['xsview1'] }));
+    expect(rpc).not.toHaveBeenCalled();
+    expect(publicQuery('getblockhash', [0, 'xsview1'])).toBe(false);
+    expect(publicQuery('getblock', [id, 3])).toBe(false);
+    expect(publicQuery('getseldonstate', [PROFILE])).toBe(true);
+    expect(publicQuery('sendrawtransaction', ['00'])).toBe(false);
+    const scan = bridge.call('sync');
+    bridge.crashed();
+    await expect(scan).rejects.toThrow(/stopped/);
+    await expect(bridge.call('address')).rejects.toThrow(/closed/);
   });
-
-  it('refuses typed arrays the protocol never carries', () => {
-    expect(() => encodeBridgeMessage({ x: new Uint16Array(2) })).toThrow('Unsupported typed array');
+  it('pins activation independently of Positronic and checks the anchor before reusing a block', async () => {
+    const rpc = jest.fn(mockState);
+    const chain = new SeldonChain(rpc as PoolRpc, jest.fn());
+    await chain.checkNetwork();
+    await chain.read('getblockhash', [10]);
+    await chain.read('getblock', [id, 2]);
+    await chain.read('getseldonstate', [PROFILE]);
+    await chain.read('getblockhash', [10]);
+    await chain.read('getblock', [id, 2]);
+    expect(rpc.mock.calls.filter(([m]) => m === 'getblock')).toHaveLength(1);
+    rpc.mockImplementation(async (m, p) => (m === 'getblockhash' && p[0] === 10 ? 'cd'.repeat(32) : mockState(m, p)));
+    await expect(chain.checkBranch({ height: 10, blockhash: id })).rejects.toThrow(/branch/);
+    await chain.read('getseldonstate', [PROFILE]);
+    expect(await chain.read('getblockhash', [10])).toBe('cd'.repeat(32));
+    rpc.mockImplementation(async (m, p) => (m === 'getblockchaininfo' ? { chain: 'test', positronic: { active: true } } : mockState(m, p)));
+    await expect(chain.checkNetwork()).rejects.toThrow();
+  });
+  it('only permits discard after a definite missing-transaction response', async () => {
+    const rpc = jest.fn(mockState);
+    const chain = new SeldonChain(rpc as PoolRpc, jest.fn());
+    await expect(chain.requireAbsent(id)).rejects.toThrow();
+    rpc.mockImplementation(async (m, p) => (m === 'getrawtransaction' ? { confirmations: 0 } : mockState(m, p)));
+    await expect(chain.requireAbsent(id)).rejects.toThrow(/known/);
+    rpc.mockImplementation(async (m, p) =>
+      m === 'getrawtransaction'
+        ? Promise.reject(Object.assign(new Error('Missing transaction'), { details: { node_code: -5 } }))
+        : mockState(m, p),
+    );
+    await expect(chain.requireAbsent(id)).resolves.toBeUndefined();
+  });
+  it('keeps the original encrypted transaction across restarts and refuses to replace it', async () => {
+    const owner = await wallet.getStaticReceiveAddress();
+    const raw = createPaymentTransaction({ inputs: [{ txid: id, vout: 1 }], payments: [{ address: owner, valueSats: 110000000n }] }).rawTx;
+    const payment = {
+      action: 'funding' as const,
+      account: 0,
+      raw,
+      txid: computeTxid(raw),
+      destination: owner,
+      amount: '110000000',
+      fee: '1000',
+      deposit: { amount: '100000000', fee: '10000000' },
+    };
+    const pending = new PendingPayment(seed);
+    await pending.save(payment);
+    pending.close();
+    const stored = await AsyncStorage.getItem((await AsyncStorage.getAllKeys()).find(key => key.startsWith('seldon_pending_'))!);
+    expect(stored).toBeTruthy();
+    expect(stored).not.toContain(owner);
+    const restored = new PendingPayment(seed);
+    expect(await restored.load()).toEqual(payment);
+    await expect(restored.save({ ...payment, txid: id })).rejects.toThrow();
+    const other = createPaymentTransaction({
+      inputs: [{ txid: id, vout: 2 }],
+      payments: [{ address: owner, valueSats: 110000000n }],
+    }).rawTx;
+    await expect(restored.save({ ...payment, txid: computeTxid(other), raw: other })).rejects.toThrow(/pending/);
+    await restored.clear(payment.txid);
+    expect(await restored.load()).toBeNull();
+    restored.close();
+    await expect(restored.save(payment)).rejects.toThrow(/closed/);
   });
 });
-
-/** A fake page: records what the app sends and lets the test answer as the page. */
-function fakeHost() {
-  const sent: any[] = [];
-  const bridge = new PrivacyHostBridge({ send: text => sent.push(decodeBridgeMessage(text)) });
-  const page = (message: unknown) => bridge.receive(encodeBridgeMessage(message));
-  return { bridge, sent, page };
-}
-
-describe('privacy host bridge', () => {
-  it('queues until the page is ready, then relays worker traffic both ways', async () => {
-    const { bridge, sent, page } = fakeHost();
-    const worker = bridge.createWorker({ network: 'testnet' }, async () => '');
-    worker.postMessage({ type: 'scan' });
-    expect(sent).toHaveLength(0);
-
-    page({ k: 'ready' });
-    await bridge.whenReady();
-    expect(sent.map(m => m.k)).toEqual(['start', 'to-worker']);
-    expect(sent[0].config).toEqual({ network: 'testnet' });
-    expect(sent[1].data).toEqual({ type: 'scan' });
-
-    const received: unknown[] = [];
-    worker.onmessage = event => received.push(event.data);
-    page({ k: 'from-worker', ch: sent[0].ch, data: { type: 'prepared', packet: Uint8Array.from([1, 2]) } });
-    expect(received).toEqual([{ type: 'prepared', packet: Uint8Array.from([1, 2]) }]);
+describe('Seldon disclosures', () => {
+  it('refuses public and unauthenticated readers', () => {
+    for (const url of ['http://localhost', 'https://example.com', 'https://10.0.0.1@site', 'https://010.0.0.1', 'https://172.32.0.1']) {
+      expect(() => privateReader({ url, user: 'test', password: 'test' })).toThrow();
+    }
+    expect(() => privateReader({ url: 'https://localhost', user: 'test', password: '' })).toThrow();
+    expect(typeof privateReader({ url: 'https://192.168.1.1:8443', user: 'test', password: 'test' })).toBe('function');
   });
-
-  it('serves proving files chunk by chunk, with end and error replies', async () => {
-    const { bridge, sent, page } = fakeHost();
-    page({ k: 'ready' });
-    const reads: Array<[string, number, number]> = [];
-    bridge.createWorker({}, async (path, offset, length) => {
-      reads.push([path, offset, length]);
-      if (path === 'missing.zkey') throw new Error('download failed');
-      return offset === 0 ? Buffer.from([5, 6, 7]).toString('base64') : '';
-    });
-    const ch = sent[0].ch;
-    page({ k: 'artifact-read', ch, id: 1, path: 'D.zkey', offset: 0, length: 1024 });
-    page({ k: 'artifact-read', ch, id: 2, path: 'D.zkey', offset: 3, length: 1024 });
-    page({ k: 'artifact-read', ch, id: 3, path: 'missing.zkey', offset: 0, length: 1024 });
-    await new Promise(resolve => setImmediate(resolve));
-    const chunks = sent.filter(m => m.k === 'artifact-chunk');
-    expect(chunks.find(m => m.id === 1).data).toBe(Buffer.from([5, 6, 7]).toString('base64'));
-    expect(chunks.find(m => m.id === 2).data).toBeNull();
-    expect(chunks.find(m => m.id === 3)).toMatchObject({ data: null, error: 'download failed' });
-    expect(reads[0]).toEqual(['D.zkey', 0, 1024]);
+  it('verifies independent terms, rejects a detached block and discloses only a height to the service', async () => {
+    const local = await createLocalWallet({ seed, wasm });
+    const destination = local.address();
+    local.close();
+    const host = { call: jest.fn().mockResolvedValue(true) } as unknown as PrivacyHostBridge;
+    const chain = jest.fn(mockState);
+    const proof = { destination, genesis: TESTNET, profile: PROFILE, amount: '1', height: 10, txid: id, proof: id, blockhash: id };
+    expect(await verifyDisclosure(host, chain, JSON.stringify(proof), destination, '1')).toBe(false);
+    expect(await verifyDisclosure(host, chain, JSON.stringify(proof), destination, '0.00000001')).toBe(true);
+    expect(chain.mock.calls).toEqual([['getblockhash', [10]]]);
+    chain.mockResolvedValue('00'.repeat(32));
+    expect(await verifyDisclosure(host, chain, JSON.stringify(proof), destination, '0.00000001')).toBe(false);
   });
-
-  it('reports worker failures and refuses to post to a dead worker', () => {
-    const { bridge, sent, page } = fakeHost();
-    page({ k: 'ready' });
-    const worker = bridge.createWorker({}, async () => '');
-    const errors: string[] = [];
-    worker.onerror = event => errors.push(event.message);
-    page({ k: 'worker-error', ch: sent[0].ch, message: 'C6 worker: pinned instance mismatch' });
-    expect(errors).toEqual(['C6 worker: pinned instance mismatch']);
-    expect(() => worker.postMessage({ type: 'scan' })).toThrow('terminated');
-  });
-
-  it('resolves and rejects helper calls, and fails everything when the page restarts', async () => {
-    const { bridge, sent, page } = fakeHost();
-    page({ k: 'ready' });
-    const ok = bridge.call('sealVault', [{ hello: 'vault' }, 'password']);
-    const bad = bridge.call('openVault', ['{}', 'password']);
-    const pendingCall = bridge.call('sealVault', [{}, 'password']);
-    const worker = bridge.createWorker({}, async () => '');
-    const errors: string[] = [];
-    worker.onerror = event => errors.push(event.message);
-    const calls = sent.filter(m => m.k === 'call');
-    page({ k: 'call-result', id: calls[0].id, result: 'ab'.repeat(32) });
-    page({ k: 'call-result', id: calls[1].id, error: 'Wrong password' });
-    await expect(ok).resolves.toBe('ab'.repeat(32));
-    await expect(bad).rejects.toThrow('Wrong password');
-
-    page({ k: 'ready' }); // the WebView reloaded: its workers and calls are gone
-    await expect(pendingCall).rejects.toThrow('restarted');
-    expect(errors).toHaveLength(1);
-  });
-
-  it('drives the library C7WorkerClient: requests, RPC relay and journal CAS', async () => {
-    const { bridge, sent, page } = fakeHost();
-    page({ k: 'ready' });
-    const store = new Map<string, string>();
-    const rpc = jest.fn(async (method: string) => (method === 'getblockcount' ? 25_000 : null));
-    const client = new C7WorkerClient({
-      worker: bridge.createWorker({}, async () => ''),
-      rpc,
-      store: {
-        read: async (key: string) => store.get(key) ?? null,
-        compareAndSwap: async (key: string, expected: string | null, replacement: string) => {
-          if ((store.get(key) ?? null) !== expected) return false;
-          store.set(key, replacement);
-          return true;
+  it('checks report arithmetic and partial events, forgetting every temporary session even on failure', async () => {
+    const local = await createLocalWallet({ seed, wasm });
+    const account = local.address();
+    const key = local.exportAuditKey();
+    const view = local.exportViewKey();
+    local.close();
+    const chain = jest.fn(mockState);
+    const report = {
+      format: 'seldon-audit-report-v1',
+      scope: 'one_account_confirmed_only',
+      unit: 'XNA_base_units',
+      genesis: TESTNET,
+      profile: PROFILE,
+      activation_height: 10,
+      address: account,
+      access: 'audit',
+      startheight: 10,
+      endheight: 10,
+      blockhash: id,
+      events: [
+        { height: 10, txid: id, action: 1, receipts: [{ slot: 0, amount: '100000000' }] },
+        {
+          height: 10,
+          txid: 'de'.repeat(32),
+          action: 4,
+          receipts: [{ slot: 1, amount: '60000000' }],
+          spent_notes: [{ txid: id, slot: 0, amount: '100000000' }],
+          pool_fee: '10000000',
+          sent: '30000000',
+          destination: account,
         },
-      },
+      ],
+      partial_events: 0,
+      opening_balance: '0',
+      received_including_change: '160000000',
+      spent_notes_total: '100000000',
+      closing_balance: '60000000',
+    };
+    const incoming = {
+      format: 'seldon-scan-v1',
+      scope: report.scope,
+      unit: report.unit,
+      genesis: TESTNET,
+      profile: PROFILE,
+      activation_height: 10,
+      address: account,
+      access: 'incoming',
+      startheight: 10,
+      endheight: 10,
+      blockhash: id,
+      events: [report.events[0]],
+      received_including_change: '100000000',
+    };
+    const reader = jest.fn(async (method: string, params: unknown[]) => {
+      if (method === 'importprivateviewkey') return { address: account, access: params[0] === key ? 'audit' : 'incoming', handle: id };
+      if (method === 'scanprivateaudit') return incoming;
+      if (method === 'exportprivateauditreport') return report;
+      if (method === 'forgetprivateviewkey') return true;
+      return mockState(method, params);
     });
-    const ch = sent[0].ch;
-    const scanning = client.scan();
-    expect(sent[sent.length - 1]).toMatchObject({ k: 'to-worker', data: { type: 'scan' } });
-
-    // The worker asks for RPC and storage; the client answers through the bridge.
-    page({ k: 'from-worker', ch, data: { type: 'rpc', id: 1, method: 'getblockcount', params: [] } });
-    page({ k: 'from-worker', ch, data: { type: 'journal-write', id: 2, key: 'k', expected: null, replacement: 'cipher' } });
-    await new Promise(resolve => setImmediate(resolve));
-    const replies = sent.filter(m => m.k === 'to-worker').map(m => m.data);
-    expect(replies).toContainEqual({ type: 'rpc-result', id: 1, result: 25_000 });
-    expect(replies).toContainEqual({ type: 'journal-result', id: 2, result: true });
-    expect(store.get('k')).toBe('cipher');
-
-    page({ k: 'from-worker', ch, data: { type: 'scan', result: { balanceAtomic: '0' } } });
-    page({ k: 'from-worker', ch, data: { type: 'done' } });
-    await expect(scanning).resolves.toEqual({ scan: { type: 'scan', result: { balanceAtomic: '0' } } });
-    client.terminate();
-    expect(sent[sent.length - 1]).toEqual({ k: 'stop', ch });
+    const check = () => reviewAccount(reader, chain, key, account, 10, 10);
+    expect(await check()).toEqual(report);
+    report.partial_events = 1;
+    await expect(check()).rejects.toThrow();
+    report.partial_events = 0;
+    report.closing_balance = '0';
+    await expect(check()).rejects.toThrow();
+    const scan = () => reviewAccount(reader, chain, view, account, 10, 10);
+    expect(await scan()).toEqual(incoming);
+    incoming.received_including_change = '100000001';
+    await expect(scan()).rejects.toThrow(/inconsistent/);
+    incoming.received_including_change = '100000000';
+    Object.assign(incoming, { handle: id });
+    await expect(scan()).rejects.toThrow(/field/);
+    expect(reader.mock.calls.filter(([m]) => m === 'forgetprivateviewkey')).toHaveLength(6);
+    expect(chain.mock.calls.every(([m, p]) => m === 'getblockhash' && p[0] === 10)).toBe(true);
   });
 });
-
-describe('file CAS store', () => {
-  beforeEach(() => files.clear());
-
-  it('implements read / compareAndSwap like the IndexedDB store', async () => {
-    const store = new FileCasStore('c7-private-journal-v1');
-    expect(await store.read('neurai:c7:journal')).toBeNull();
-    expect(await store.compareAndSwap('neurai:c7:journal', null, 'v1')).toBe(true);
-    expect(await store.compareAndSwap('neurai:c7:journal', null, 'v2')).toBe(false);
-    expect(await store.compareAndSwap('neurai:c7:journal', 'v1', 'v2')).toBe(true);
-    expect(await store.read('neurai:c7:journal')).toBe('v2');
-    // Keys never become paths: file names are hashes.
-    expect([...files.keys()].every(path => /\/[0-9a-f]{64}$/.test(path))).toBe(true);
-  });
-
-  it('serializes concurrent swaps: only one writer wins from the same expected value', async () => {
-    const store = new FileCasStore('c7-private-journal-v1');
-    const results = await Promise.all([store.compareAndSwap('k', null, 'a'), store.compareAndSwap('k', null, 'b')]);
-    expect(results.sort()).toEqual([false, true]);
-  });
-});
-
-describe('pinned proving files', () => {
-  const runtime = C7_XNA_TESTNET!;
-  const pinned = Object.entries(runtime.config.artifacts.files)[0];
-  const [name, meta] = pinned as [string, { bytes: number; sha256: string }];
-
-  beforeEach(() => {
-    files.clear();
-    downloads.length = 0;
-    served = {};
-  });
-
-  it('pins the C7 XNA instance and opens it by default', () => {
-    const c7 = C7_XNA_TESTNET!;
-    expect(c7.generation).toBe('C7');
-    expect(c7.kind).toBe('xna');
-    expect(c7.config.manifest.profile).toBe('C7-XNA-TEST-v1');
-    expect((c7.config.manifest as { identity?: string }).identity).toBe('C7TEST1106A#POOL');
-    expect(c7.id).toBe(c7.config.manifest.commitment);
-    expect(c7.id).toBe('c5ea4bd1506d6b951348263d171d92c490421575aa3c8b3def0defc823f4b762');
-    // The verifiable birth: the UNIQUE emission the worker derives the domain from.
-    expect(c7.config.deployment).toHaveProperty('emission');
-    // The C6 circuits and proving files, served from the C7 folder.
-    expect(Object.keys(c7.config.artifacts.files)).toHaveLength(18);
-    expect(c7.defaultArtifactUrl).toBe('https://webwallet-testnet.neurai.org/privacy-c7/');
-  });
-
-  it('offers the C7 pool of the reset testnet, and only it', () => {
-    // Born again on the testnet restarted on 2026-11-05. neurai-privacy 0.4.0
-    // runs C7 only, so the C6 XNA and asset pools are gone.
-    expect(C7_XNA_TESTNET!.config.deployment.genesis).toBe('000000c710413a4265a996d30c86043aedef6a563900f1bc43fea61d5b2dc77d');
-    expect(PRIVACY_POOLS.map(pool => [pool.id, pool.runtime])).toEqual([['c7', C7_XNA_TESTNET]]);
-    expect(PRIVACY_AVAILABLE).toBe(true);
-    expect(DEFAULT_PRIVACY_POOL).toBe('c7');
-  });
-
-  it('keeps the files of each instance apart and downloads them from the C7 folder', async () => {
-    const store = new C6ArtifactStore(runtime);
-    served = { [name]: Buffer.alloc(meta.bytes, 1) };
-    await expect(store.ensure(name)).rejects.toThrow('pinned hash');
-    expect(downloads[0].fromUrl).toBe('https://webwallet-testnet.neurai.org/privacy-c7/' + name);
-    expect(downloads[0].toFile).toBe(`/docs/neurai-privacy/c7/${runtime.id}/${name}.download`);
-    // Copies kept for another instance (a C6 pool, the C7 pool of the previous testnet) are not this one's.
-    const previous = 'a90ce546a03d4b6a83ba8d7680eced7f8adaf1ff7cf71c4fa9f35badcd158be2';
-    files.set(`/docs/neurai-privacy/c6/${runtime.id}/${name}`, Buffer.alloc(meta.bytes, 3));
-    files.set(`/docs/neurai-privacy/c7/${previous}/${name}`, Buffer.alloc(meta.bytes, 3));
-    expect((await store.status()).present).toBe(0);
-  });
-
-  it('keeps a downloaded file only when its size and SHA-256 match the pin', async () => {
-    const store = new C6ArtifactStore(runtime);
-    // A host serving other bytes of the right size is rejected and nothing is kept.
-    served = { [name]: Buffer.alloc(meta.bytes, 1) };
-    await expect(store.ensure(name)).rejects.toThrow('pinned hash');
-    expect([...files.keys()]).toEqual([]);
-    expect(downloads[0].fromUrl).toBe(runtime.defaultArtifactUrl + name);
-  });
-
-  it('reads chunks of a verified file and refuses unpinned names', async () => {
-    const store = new C6ArtifactStore(runtime);
-    const body = Buffer.alloc(meta.bytes, 3);
-    // Pretend the pinned hash is this body's hash by placing a verified file directly.
-    files.set(`/docs/neurai-privacy/c7/${runtime.id}/${name}`, body);
-    const chunk = await store.read(name, 2, 5);
-    expect(chunk).toBe(Buffer.alloc(5, 3).toString('base64'));
-    expect(await store.read(name, meta.bytes, 5)).toBe('');
-    expect(downloads).toHaveLength(0);
-    await expect(store.read('../../wallet.json', 0, 5)).rejects.toThrow('Unknown proving file');
-    expect((await store.status()).present).toBe(1);
-  });
-});
-
-describe('wallet adapter', () => {
-  it('opens C6 for testnet Legacy, strict ECDSA and strict PQ wallets with words only', () => {
-    expect(c6Family(NeuraiHDWallet.forNetwork('testnet', MNEMONIC))).toBe('legacy');
-    expect(c6Family(NeuraiECDSAWallet.forNetwork('testnet', MNEMONIC))).toBe('ecdsa');
-    expect(c6Family(NeuraiECDSAWallet.forNetwork('mainnet', MNEMONIC))).toBeNull();
-    expect(c6Family(NeuraiPQWallet.forNetwork('testnet', MNEMONIC))).toBe('pq');
-    expect(c6Family(NeuraiHDWallet.forNetwork('mainnet', MNEMONIC))).toBeNull();
-    expect(c6BlockedReason(NeuraiHDWallet.forNetwork('mainnet', MNEMONIC))).toMatch(/testnet/);
-    const hardware = new NeuraiHardwareWallet();
-    expect(c6Family(hardware)).toBeNull();
-    expect(c6BlockedReason(hardware)).toMatch(/recovery words/);
-  });
-
-  it('exposes the node error code of a WSS rpc.call failure', async () => {
-    const wallet = NeuraiHDWallet.forNetwork('testnet', MNEMONIC);
-    const failure = Object.assign(new Error('Missing inputs'), { code: 1005, details: { code: 1005, node_code: -25 } });
-    jest.spyOn(wallet, 'getBackend').mockReturnValue({ rpc: jest.fn().mockRejectedValue(failure) } as never);
-    const rpc = createPrivacyRpc(wallet);
-    await expect(rpc('sendrawtransaction', ['00'])).rejects.toMatchObject({ message: 'Missing inputs', code: -25 });
-  });
-});
-
-describe('progress labels', () => {
-  const labels = {
-    syncing: 'Syncing',
-    recovering: 'Recovering notes',
-    verifyingChain: 'Verifying chain',
-    synced: 'Synced to',
-    saving: 'Saving history',
-    loading: 'Loading',
-    witness: 'Computing witness',
-    proving: 'Building proof',
-    verifyingProof: 'Verifying proof',
-    history: 'Pool history',
-    detecting: 'Finding notes',
-    spends: 'Verifying spends',
-    reorganized: 'Chain changed',
-  };
-
-  it('shortens the stages of a scan from sealed chunks', () => {
-    expect(shortStage('Reading the sealed C7 pool history: part 3 of 98', labels)).toBe('Pool history 3/98');
-    expect(shortStage("Looking for this wallet's notes in older pool history: part 7 of 98", labels)).toBe('Finding notes 7/98');
-    expect(shortStage('Verifying the spends of the pool', labels)).toBe('Verifying spends');
-    expect(shortStage('The chain changed: reading the pool again from the last common block', labels)).toBe('Chain changed');
-    expect(shortStage('Sealing C7 pool history part 12', labels)).toBe('Saving history');
-  });
-
-  it('shortens the worker stage messages to one line', () => {
-    expect(shortStage('Checking pool operation at block 22127 (chain snapshot 25340)', labels)).toBe('Syncing 22127/25340');
-    expect(shortStage('Reading C6 block 9 / 25340', labels)).toBe('Syncing 9/25340');
-    expect(shortStage('C6 synchronized through block 25483', labels)).toBe('Synced to 25483');
-    expect(shortStage('Reading C7 block 75836 / 76000', labels)).toBe('Syncing 75836/76000');
-    expect(shortStage('Resumed saved C7 state through block 75900; checking snapshot 76000', labels)).toBe('Syncing 75900');
-    expect(shortStage('Reading confirmed C7 pool history', labels)).toBe('Syncing');
-    expect(shortStage('C7 synchronized through block 76001', labels)).toBe('Synced to 76001');
-    expect(shortStage('Loading J2.zkey · 45%', labels)).toBe('Loading J2 45%');
-    expect(shortStage('Generate D proof', labels)).toBe('Building proof D');
-    expect(shortStage('Something new', labels)).toBe('Something new');
-  });
-});
-
 describe('privacy transaction tags', () => {
   const A = 'aa'.repeat(32);
   const B = 'bb'.repeat(32);
   const C = 'cc'.repeat(32);
   const stored = async (walletId: string) => JSON.parse((await AsyncStorage.getItem(PRIVACY_TX_TAGS_PREFIX + walletId)) ?? 'null');
 
-  it('maps journal actions to list kinds', () => {
+  it('maps Seldon actions to list kinds', () => {
     expect(privacyTxKind('deposit')).toBe('deposit');
     expect(privacyTxKind('withdraw')).toBe('withdraw');
-    expect(privacyTxKind('transfer')).toBe('other');
-    expect(privacyTxKind('join')).toBe('other');
+    expect(privacyTxKind('send')).toBe('other');
+    expect(privacyTxKind('funding')).toBe('other');
   });
 
   it('persists valid txids per wallet and ignores the rest', async () => {
@@ -403,42 +440,5 @@ describe('privacy transaction tags', () => {
     await AsyncStorage.setItem(PRIVACY_TX_TAGS_PREFIX + 'w4', '{damaged');
     await tagPrivacyTxs('w4', [[A, 'other']]);
     expect(await stored('w4')).toEqual({ [A]: 'other' });
-  });
-});
-
-describe('automatic pool fee', () => {
-  const levels = ['10000000', '20000000', '50000000'];
-
-  it('prices the NIP-028 Poseidon work, which dominates the size of pool transactions', () => {
-    // Network minimum (0.01 XNA per 1,000 policy vbytes), as the C7 worker enforces it.
-    expect(minimumPoolFee('D')).toBe(6780000n); // 339 permutations × 80 / 4
-    expect(minimumPoolFee('T1')).toBe(10060000n);
-    expect(minimumPoolFee('T2')).toBe(14020000n);
-    expect(minimumPoolFee('T3')).toBe(17980000n);
-    expect(minimumPoolFee('W')).toBe(10080000n); // costliest withdrawal form
-    expect(minimumPoolFee('J2')).toBe(12740000n);
-    // Wallet rate: 20% over the floor.
-    expect(requiredPoolFee('T3')).toBe(21576000n);
-  });
-
-  it('picks the lowest pinned level that covers the form at the wallet rate', () => {
-    expect(autoPoolFee('D', levels)).toBe('10000000');
-    for (const form of ['T1', 'T2', 'W', 'J2']) expect(autoPoolFee(form, levels)).toBe('20000000');
-    expect(autoPoolFee('T3', levels)).toBe('50000000');
-  });
-
-  it('offers only the levels the node relays', () => {
-    expect(payablePoolLevels('D', levels)).toEqual(levels);
-    for (const form of ['T1', 'T2', 'T3', 'W', 'J2']) expect(payablePoolLevels(form, levels)).toEqual(['20000000', '50000000']);
-  });
-
-  it('moves up when a lower level would not cover the size, and never invents a level', () => {
-    expect(autoPoolFee('T3', ['1000000', '5000000', '9000000'])).toBe('9000000');
-    expect(autoPoolFee('D', ['9000000', '1000000', '5000000'])).toBe('9000000');
-    expect(autoPoolFee('D', ['50000000', '9000000', '1000000'])).toBe('9000000');
-    expect(autoPoolFee('T3', ['1000000', '2000000'])).toBe('2000000');
-    // An unknown form is priced as the costliest operation (T3).
-    expect(autoPoolFee('unknown', levels)).toBe('50000000');
-    expect(autoPoolFee('D', [])).toBe('');
   });
 });

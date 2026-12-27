@@ -2,12 +2,11 @@
  * Building blocks of the privacy tab, in the settings' style: white cards on
  * the home ground, fields and choices in the ground's colour inside them, the
  * deep orange for the action that moves things forward, a stepped slider for
- * the fee and a segmented control for quick values.
+ * the Seldon fee.
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Animated,
   PanResponder,
   Pressable,
@@ -117,38 +116,6 @@ export function OutlineButton(props: { title: string; onPress: () => void; disab
   );
 }
 
-/** 44-point round button with an icon. */
-export function RoundButton(props: {
-  icon: MaterialIconName;
-  label: string;
-  onPress: () => void;
-  disabled?: boolean;
-  /** `ground` inside a card (the default), `card` on the screen ground. */
-  surface?: 'ground' | 'card';
-  testID?: string;
-}) {
-  const p = useSettingsPalette();
-  return (
-    <Pressable
-      onPress={props.onPress}
-      disabled={props.disabled}
-      accessibilityRole="button"
-      accessibilityLabel={props.label}
-      accessibilityState={{ disabled: !!props.disabled }}
-      hitSlop={4}
-      testID={props.testID}
-      style={({ pressed }) => [
-        styles.round,
-        { backgroundColor: props.surface === 'card' ? p.card : p.ground },
-        props.disabled && styles.muted,
-        pressed && styles.pressed,
-      ]}
-    >
-      <Icon name={props.icon} type="material" size={22} color={p.ink} />
-    </Pressable>
-  );
-}
-
 /** The operations, side by side with an icon each: the chosen one raised on the ground. */
 export function ActionTabs<K extends string>(props: {
   tabs: Array<{ key: K; label: string; icon: MaterialIconName }>;
@@ -233,6 +200,8 @@ export function Field(props: {
           keyboardType={props.keyboardType}
           autoCapitalize="none"
           autoCorrect={false}
+          autoComplete="off"
+          importantForAutofill="no"
           accessibilityLabel={props.label}
           underlineColorAndroid="transparent"
           testID={props.testID}
@@ -257,7 +226,6 @@ export function Field(props: {
 const THUMB = 24;
 const STOP = 10;
 const SLIDER_HEIGHT = 36;
-const SEGMENT_PAD = 4;
 
 /**
  * Stepped slider for a few levels (the network fee): a thin track with one
@@ -386,100 +354,6 @@ export function StepSlider(props: {
   );
 }
 
-/**
- * Quick values in one segmented control. The highlight slides to the selected
- * option and fades out while the value is one of the user's own.
- */
-export function Segmented(props: {
-  options: Array<{ label: string; value: string }>;
-  value: string;
-  onChange: (value: string) => void;
-  disabled?: boolean;
-  testID?: string;
-}) {
-  const p = useSettingsPalette();
-  const index = props.options.findIndex(o => o.value === props.value);
-  const [width, setWidth] = useState(0);
-  const segment = props.options.length ? Math.max(0, width - 2 * SEGMENT_PAD) / props.options.length : 0;
-  const position = useRef(new Animated.Value(Math.max(0, index))).current;
-  const shown = useRef(new Animated.Value(index >= 0 ? 1 : 0)).current;
-  useEffect(() => {
-    if (index >= 0) Animated.spring(position, { toValue: index, useNativeDriver: true, speed: 22, bounciness: 5 }).start();
-    Animated.timing(shown, { toValue: index >= 0 ? 1 : 0, duration: 150, useNativeDriver: true }).start();
-  }, [index, position, shown]);
-  return (
-    <View
-      style={[styles.segmented, { backgroundColor: p.ground }, props.disabled && styles.muted]}
-      onLayout={event => setWidth(event.nativeEvent.layout.width)}
-      accessibilityRole="radiogroup"
-      testID={props.testID}
-    >
-      {segment > 0 ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.segmentHighlight,
-            { backgroundColor: p.card, width: segment, opacity: shown, transform: [{ translateX: Animated.multiply(position, segment) }] },
-          ]}
-        />
-      ) : null}
-      {props.options.map((option, i) => (
-        <Pressable
-          key={option.value}
-          style={styles.segment}
-          disabled={props.disabled}
-          onPress={() => {
-            if (option.value !== props.value) triggerSelectionHapticFeedback();
-            props.onChange(option.value);
-          }}
-          accessibilityRole="radio"
-          accessibilityState={{ checked: i === index, disabled: !!props.disabled }}
-        >
-          <Text
-            style={[styles.segmentText, { color: i === index ? p.accentText : p.mutedOnCard }, i === index && styles.segmentTextOn]}
-            numberOfLines={1}
-          >
-            {option.label}
-          </Text>
-        </Pressable>
-      ))}
-    </View>
-  );
-}
-
-/** Status of a running job: spinner, short phase, seconds and a cancel button. */
-export function ProgressLine({
-  text,
-  seconds,
-  onCancel,
-  cancelLabel,
-}: {
-  text: string;
-  seconds: number;
-  onCancel: () => void;
-  cancelLabel: string;
-}) {
-  const p = useSettingsPalette();
-  return (
-    <View style={[styles.progress, { backgroundColor: p.ground }]} accessibilityLiveRegion="polite">
-      <ActivityIndicator size="small" color={p.accent} />
-      <Text style={[styles.progressText, { color: p.ink }]} numberOfLines={2}>
-        {text}
-      </Text>
-      <Text style={[styles.progressSeconds, { color: p.mutedOnCard }]}>{`${seconds}s`}</Text>
-      <Pressable
-        onPress={onCancel}
-        hitSlop={10}
-        accessibilityRole="button"
-        accessibilityLabel={cancelLabel}
-        style={({ pressed }) => [styles.progressCancel, { backgroundColor: p.card }, pressed && styles.pressed]}
-      >
-        <Icon name="close" type="material" size={18} color={p.mutedOnCard} />
-      </Pressable>
-    </View>
-  );
-}
-
 export function ErrorBox({ message }: { message: string }) {
   const p = useSettingsPalette();
   return (
@@ -518,7 +392,6 @@ const styles = StyleSheet.create({
   labelRight: { fontSize: 12, fontWeight: '600', flexShrink: 1 },
   hint: { fontSize: 13, lineHeight: 18 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  round: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -565,34 +438,6 @@ const styles = StyleSheet.create({
   sliderLabelOn: { fontWeight: '700' },
   sliderLabelFirst: { left: 0, textAlign: 'left' },
   sliderLabelLast: { right: 0, textAlign: 'right' },
-  segmented: { flexDirection: 'row', borderRadius: 16, padding: SEGMENT_PAD },
-  segmentHighlight: {
-    position: 'absolute',
-    top: SEGMENT_PAD,
-    bottom: SEGMENT_PAD,
-    left: SEGMENT_PAD,
-    borderRadius: 12,
-    elevation: 2,
-    shadowColor: '#111827',
-    shadowOpacity: 0.14,
-    shadowRadius: 3,
-    shadowOffset: { width: 0, height: 1 },
-  },
-  segment: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 40 },
-  segmentText: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  segmentTextOn: { fontWeight: '700' },
-  progress: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    columnGap: 10,
-    borderRadius: 18,
-    paddingLeft: 14,
-    paddingRight: 8,
-    paddingVertical: 8,
-  },
-  progressText: { flex: 1, fontSize: 14, fontWeight: '600' },
-  progressSeconds: { fontSize: 13, fontVariant: ['tabular-nums'] },
-  progressCancel: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   errorBox: { flexDirection: 'row', alignItems: 'flex-start', columnGap: 8, borderRadius: 16, padding: 12 },
   errorText: { flex: 1, fontSize: 13, lineHeight: 18 },
   infoRow: {

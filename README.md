@@ -31,7 +31,6 @@ dialogs. The light and dark themes follow the phone or are set in Settings → G
   </tr>
   <tr>
     <td align="center"><img src=".github/screenshots/transaction-dark.png" width="200" alt="Transaction screen in the dark theme with fee, block and recipients"><br><sub>Transaction (dark theme)</sub></td>
-    <td align="center"><img src=".github/screenshots/privacy.png" width="200" alt="Privacy pool tab with the private balance and its operations"><br><sub>Privacy pool (testnet)</sub></td>
     <td align="center"><img src=".github/screenshots/settings.png" width="200" alt="Settings with server status, quick settings and all sections"><br><sub>Settings</sub></td>
     <td align="center"><img src=".github/screenshots/backup-reminder.png" width="200" alt="Bottom sheet asking whether the wallet was backed up"><br><sub>Messages as bottom sheets</sub></td>
   </tr>
@@ -59,7 +58,7 @@ dialogs. The light and dark themes follow the phone or are set in Settings → G
   before the first is sent, and the home offers to finish a payment left halfway.
 * **DePIN messaging** — a token-gated chat, opened from its card on the home (see below).
 * **Neurai Connect** — QR login and dApp sessions (see below).
-* **Privacy pool (C7, testnet)** — private XNA notes with zero-knowledge proofs built on the
+* **Seldon v1 (testnet)** — private XNA notes with zero-knowledge proofs built on the
   phone (see below).
 * **App password** — with a password set, the wallet store is encrypted with Argon2id (64 MiB,
   3 passes) and XChaCha20-Poly1305 from libsodium, built into the Android app. Stores written by
@@ -125,7 +124,7 @@ and transaction broadcast. It verifies transaction identifiers and checks the va
 of each input against the funding transaction. The wallet relies on the server for chain status
 and the completeness of its history. A server can associate the script hashes it receives.
 
-The wallet only contacts the selected service for wallet queries. Private C7 operations,
+The wallet only contacts the selected service for wallet queries. Seldon operations,
 silent payment scanning and operations that need full-node policy checks require Wallet Services.
 To use DePIN with Electrum, select a separate Wallet Services endpoint in DePIN settings.
 The Neurai Connect relay is configured independently.
@@ -149,7 +148,7 @@ The recipient picker reads a verified directory. Private messages select the exa
 
 To receive, the chat identity publishes the key others encrypt to, with one tap. In a classic pool, a reveal spends a small burn from the chat address. In a post-quantum pool, the `NKEM` registration follows the consensus template: one input from the chat address's largest coin (SIGHASH_ALL), output 0 back to the same address minus the fee, output 1 the zero-value `NKEM` script; it costs only the fee. An address keeps its first registration for life, so a key registered from other words is reported, not replaced. Settings select the wallet service endpoint. Hardware (ESP32) messaging needs firmware with DePIN RPC 6 / format 3, and only in classic pools; older firmware is reported as unsupported instead of falling back to obsolete reads.
 
-The published `@neuraiproject/neurai-rpc@0.10.0` and `@neuraiproject/neurai-depin-msg@6.0.0` are installed from npm. Exact versions and registry integrity are pinned in `package-lock.json`.
+The published `@neuraiproject/neurai-rpc@0.12.1` and `@neuraiproject/neurai-depin-msg@6.0.2` are installed from npm. Exact versions and registry integrity are pinned in `package-lock.json`.
 
 ## Neurai Connect
 
@@ -180,41 +179,61 @@ per-domain identities) with the approval screens in `screen/connect/`, and pairi
 `nc:` URIs from the scanner or as `neuraiwallet://connect?uri=…` deep links, recognised by
 `class/neurai-uri-match.ts`.
 
-## Privacy pool (C7, testnet)
+## Seldon v1 on testnet
 
-For testnet Legacy, ECDSA and PQ wallets with their words, the **Privacy** tab of the bottom bar
-opens the TEST pool pinned in `blue_modules/neurai/privacy/c7-testnet.json` (the same instance as
-the web wallet), `C7TEST1106A#POOL` of the testnet restarted on 2026-11-05, with its private
-balance and encrypted history. For other wallets the tab says why the pool is not available. C7 is NeuraiZK/v3: one private wallet with any number of
-unlinkable `tnzk1…` version 3 addresses and fast recovery (one curve multiplication per published
-note, no address gap). It reuses the C6 circuits and proving files, and the instance is checked
-against its verifiable birth (its domain must derive from the genesis, the UNIQUE emission and
-the pool name). `@neuraiproject/neurai-privacy` runs C7 only since 0.4.0 (0.4.2 is pinned), so the
-C6 XNA and asset pools are gone.
+Open **Privacy** in a testnet software wallet and select account 0–63. Account 0
+supplies the last confirmed private balance shown on Home. The same recovery words,
+BIP39 passphrase and account number recover the same private address across wallet
+types. Use disposable funds and avoid concurrent spenders for the same seed.
 
-Deposit, assign to `tnzk1…` addresses, withdraw and join two notes.
+The wallet uses the independent Seldon activation at height 10, the testnet genesis
+and the verifier profile in `@neuraiproject/neurai-privacy` 0.6.0. Select a Wallet
+Services endpoint with the new public Seldon reads, backed by an unpruned validating
+node with `txindex=1`. A full replay from activation can take time. If the branch
+changes during a scan, refresh before spending. A failed scan invalidates the
+balance. Locking or leaving the tab closes the local session.
 
-Hermes has no WebAssembly, so the proving side of `@neuraiproject/neurai-privacy` (snarkjs,
-Argon2id, pool scanning) runs in a hidden WebView (`components/privacy/PrivacyHost.tsx`). Its
-page is bundled from `privacy-host/` by `npm run privacy:host` (run by `postinstall`) into the
-git-ignored `blue_modules/neurai/privacy/hostHtml.generated.ts`. The app keeps the library's
-worker client, the encrypted journals (`privacy/store.ts`), RPC through the wallet's WSS service
-and signing (`privacy/wallet.ts`); `privacy/bridge.ts` relays the worker's messages.
+- **Deposit** from a testnet ECDSA v3 or strict PQ v2 wallet. If there is no
+  confirmed output worth exactly the deposit plus the pool fee, review the
+  transparent self-payment first. After confirmation, refresh the same account
+  and review the prefilled deposit. The app checks the previous transaction,
+  output script, amount and unsigned template before signing the funding input.
+- **Send** to a complete SLA1 address (2,596 characters starting with
+  `xsel534c4131`). The worker selects a note, split or two-note join.
+- **Withdraw** a single note minus the fee to testnet P2SH, AuthScript v1,
+  PQ v2 or ECDSA v3. Direct Legacy P2PKH deposits and payouts are excluded.
+- Review the amount, fee and destination before broadcasting. An encrypted
+  pending transaction survives restarts. Refresh to check confirmation before
+  retrying the original transaction. Discarding a local copy cannot undo a payment.
 
-The proving files (~88 MB per instance) are downloaded on first use and kept only if their size
-and SHA-256 match the pins in the app, so any HTTPS host will do. By default they come from the
-testnet web wallet, which deploys the same pinned files (`https://webwallet-testnet.neurai.org`
-plus the manifest's `artifactBaseUrl`, `/privacy-c7/`); the URL can be changed in the privacy
-screen. To mirror them to a GitHub release (`c7-test-<commitment[0:12]>`) instead:
+### Payment and account reviews
 
-```bash
-node scripts/privacy-artifacts-release.mjs c7 ../neurai-webwallet/public/privacy-c7
-# verified? add --publish (needs an authenticated GitHub CLI)
-```
+**Review** offers experimental tools for the MiCA pilot. They do not establish
+legal compliance or the identity of the payer. A local payment proof discloses
+one confirmed payment's first private output. Verify the JSON on device with the
+independently agreed address and amount. Incoming keys reveal receipts including
+change. Audit keys additionally link spends and can reveal outgoing payments.
+A copied key covers past and future activity and cannot be revoked.
 
-`privacy-host/e2e/run.sh <artifacts-dir>` checks the WebView page end to end in headless
-Chromium (Docker): private wallet derivation, a real pool scan on testnet and a real Groth16
-deposit proof whose files cross the bridge.
+Account review requires a separate trusted HTTPS endpoint on localhost or a private
+IPv4 address, with Basic authentication, valid TLS, no redirection and request logging
+disabled. Configure a private TLS frontend for the test node if needed. Enter a
+test read key and independently obtained account address. Confirm the endpoint
+before sending the key. The app requests a temporary session, checks the interval
+and end block, rejects partial or unbalanced audit reports and requests session
+removal even on failure. Reports are unsigned and cover one account. Keep copies private.
+
+### Local engine and tests
+
+`npm run privacy:host` (also run during postinstall) embeds the SDK worker and its
+matching Rust WASM in a network-isolated WebView. The generated module is
+`blue_modules/neurai/privacy/hostHtml.generated.ts`. Hermes handles the wallet,
+signing, RPC and broadcast. The SDK verifies the packaged WASM before use.
+
+Run `privacy-host/e2e/run.sh` after building the host. It exercises the worker in
+Chromium with a synthetic branch, including a split, payment disclosure, withdrawal
+and final balances. The default runner uses Docker. For a local Chromium browser
+set `BROWSER_PATH` and pass a directory containing `node_modules/playwright-core`.
 
 ## Build and run
 
@@ -304,7 +323,7 @@ npm run e2e:release-test  # run the suite against a release build
 | `android/`, `ios/` | The native projects; `android/walletcrypto/` holds the vendored libsodium and its JNI bridge |
 | `codegen/` | Specs of the app's own native modules (`WalletCrypto`) |
 | `privacy-host/` | The WebView page that runs the privacy pool's proving code |
-| `scripts/` | Build, lint and maintenance scripts (libsodium update, privacy proving files) |
+| `scripts/` | Build, lint and maintenance scripts (libsodium update, Seldon worker bundling) |
 
 Conventions for contributors are in [`CONTRIBUTING.md`](CONTRIBUTING.md). Common questions are
 answered in [`FAQ.md`](FAQ.md).

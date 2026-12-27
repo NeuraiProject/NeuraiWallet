@@ -13,7 +13,8 @@ include seeds, private keys or other wallet data in the report.
 | Recovery words and passphrase (software wallets) | The `data` entry of the platform secure store, plus an encrypted Realm copy in the app's cache directory | Android Keystore or iOS Keychain (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`). Optionally the app password (argon2id and XChaCha20-Poly1305; stores from older versions keep CryptoJS AES until upgraded, see below). The Realm copy uses a random 64-byte key kept in the Keychain or Keystore. |
 | Hardware wallet seed | The ESP32 signer | Passes through the phone's memory only while a device is set up (see below). Never stored by the app. |
 | Neurai Connect session keys | Secure store (`NEURAI_CONNECT_*`) | Same as the wallet store. |
-| C7 private journal | App documents directory | Encrypted by `@neuraiproject/neurai-privacy` with a key derived from the wallet words. |
+| Seldon pending transaction | AsyncStorage | XChaCha20-Poly1305 with a random nonce and an HKDF-SHA256 key scoped to the BIP39 seed, testnet and Seldon profile. |
+| Seldon account 0 balance and transaction tags | Wallet record and AsyncStorage respectively | The last balance is part of the wallet store. Transparent transaction IDs and operation labels are local metadata visible to anyone who can read app preferences. |
 | Push token, node settings, UI preferences | AsyncStorage or DefaultPreference | Not secret. Never logged together with wallet data. |
 
 The JavaScript layer handles the recovery words of software wallets in memory to derive keys and
@@ -34,6 +35,18 @@ Hardware wallets (ESP32) involve the phone in three different ways:
   device after the user approves them there.
 
 ## Trust boundaries
+
+- **Seldon testnet** uses an embedded worker with network access disabled. The
+  worker receives the BIP39 seed locally and requests only public block, transaction
+  and status data. The scan depends on the selected node for a complete active
+  branch. Closing the tab ends the session. JavaScript and WebView buffers can
+  retain copies until garbage collection.
+- **Disclosures** can expose sensitive information. Payment proofs are transferable.
+  Clipboard copies of incoming and audit keys can grant ongoing read access.
+  The optional review form sends only manually supplied read credentials and
+  account details to an explicitly confirmed private HTTPS node. Never use a
+  public proxy or a node with request logging or redirects. Session removal
+  cannot revoke a copied key. Use disposable test data.
 
 - **Backends** (wallet WSS service, JSON-RPC, DePIN) are not trusted for amounts or ownership
   beyond what the app can check. Monetary values are parsed as exact integers. The WSS service is

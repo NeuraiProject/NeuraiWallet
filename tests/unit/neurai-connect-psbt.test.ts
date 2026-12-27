@@ -91,6 +91,13 @@ describe('what the wallet shows before signing', () => {
     broadcast: false,
   };
 
+  it('rejects untrusted Seldon deposit templates before requesting keys', () => {
+    const tx = bitcoin.Transaction.fromHex(unsigned);
+    tx.outs[0].script = Buffer.from('6a4d120e534c443101' + '00'.repeat(3597), 'hex');
+    const psbt = psbtFor(tx.toHex(), [fundEcdsa]);
+    expect(() => inspectSignPsbt({ ...params, psbt }, walletOf(ecdsa), true)).toThrow(/Seldon/);
+  });
+
   it('lists every output, marks what comes back and computes the fee', () => {
     const view = inspectSignPsbt(params, walletOf(ecdsa), true);
     expect(view.toSign).toEqual([{ index: 0, address: ecdsa.address, sats: 1_000_000n }]);

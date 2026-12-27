@@ -53,23 +53,14 @@ describe('parseVerboseTransaction', () => {
     expect(isSelfTransfer(details, a => OWN.includes(a))).toBe(false);
   });
 
-  it('a privacy pool deposit (real testnet tx 878e6555…): the pool shows what it gained, its state token is not a destination', () => {
-    const POOL = 'tnc1pttnygklkznkm45ng9ns4ta42h7lmgxx6dnr2vxex49g3np5t8rvsugulnc';
-    const STATE = 'tnc1pch4yh52sd44e2y6gyc73w8vjcjgyy9t44g7gk000phhusgl5ka3qpjj0jv';
-    const MINE = 'tnq1rptvuhu7rxp298cupyaunfgm7qev2rux0eckjhdu364g5gfwumk5qr90zq0';
+  it('a Seldon deposit has a fee and no public recipient address', () => {
     const details = parseVerboseTransaction({
-      vin: [
-        { txid: 'a', vout: 0, valueSat: 0, address: STATE },
-        { txid: 'b', vout: 1, valueSat: 919960000000, address: POOL },
-        { txid: 'c', vout: 0, valueSat: 10010000000, address: MINE },
-      ],
-      vout: [
-        { n: 0, valueSat: 0, scriptPubKey: { addresses: [STATE], type: 'transfer_asset', asset: { name: 'C7TEST1106A#POOL', amount: 1 } } },
-        { n: 1, valueSat: 929960000000, scriptPubKey: { addresses: [POOL], type: 'witness_v1_authscript' } },
-      ],
+      vin: [{ txid: 'a', vout: 0, valueSat: 110000000, address: OWN[0] }],
+      vout: [{ n: 0, valueSat: 100000000, scriptPubKey: { type: 'nulldata' } }],
     })!;
-    expect(details.feeSats).toBe(10000000n); // 0.1 XNA
-    expect(counterparties(details, true, a => a === MINE)).toEqual([{ address: POOL, own: false, valueSats: 10000000000n }]);
+    expect(details.feeSats).toBe(10000000n);
+    expect(counterparties(details, true, a => OWN.includes(a))).toEqual([]);
+    expect(isSelfTransfer(details, a => OWN.includes(a))).toBe(false);
   });
 
   it('a payment to oneself lists the wallet’s own addresses; an asset sent shows its amount', () => {

@@ -1,24 +1,35 @@
-/**
- * What the C6/C7 pools need from a transparent wallet: whether it can be used,
- * a read/admission RPC through the wallet's own service, and local signing of
- * the transparent inputs the pool transaction spends.
- */
-
-import { sign, type SignHashType } from '@neuraiproject/neurai-sign-transaction';
-import type { NzkFamily } from '@neuraiproject/neurai-privacy';
-import { c7WalletBirth } from '@neuraiproject/neurai-privacy/client';
-
+import { Buffer } from 'buffer';
+import { address as bitcoinAddress } from 'bitcoinjs-lib';
+import {
+  assertSeldonDeposit,
+  computeTxid,
+  decodeAddress,
+  encodeDestinationScript,
+  isSeldonPoolScript,
+  parseTransaction,
+} from '@neuraiproject/neurai-create-transaction';
+import { PROFILE, TESTNET, isSeldonAddress } from '@neuraiproject/neurai-privacy';
+import { sign } from '@neuraiproject/neurai-sign-transaction';
 import type { AbstractNeuraiWallet } from '../../../class/wallets/abstract-neurai-wallet';
 import { signerNetworkFor } from '../keyNetwork';
-import { isTestnetChain } from '../networkConfig';
+import { CHAIN_PARAMS, isTestnetChain } from '../networkConfig';
+import { amountFromInput, parseMoneySats, satsToXna, xnaToSats } from '../amounts';
+import type { PrivacyHostBridge } from './bridge';
 
-export type PoolRpc = (method: string, params?: unknown[]) => Promise<any>;
+export const SELDON_POOL_ID = `seldon-v1:${TESTNET}:${PROFILE}`;
+export const SELDON_FEES = ['10000000', '20000000', '40000000', '80000000', '160000000'];
+export type Action = 'deposit' | 'send' | 'withdraw';
+export type Payment = {
+  action: Action | 'funding';
+  account: number;
+  amount: string;
+  fee: string;
+  destination: string;
+  raw: string;
+  txid: string;
+  deposit?: { amount: string; fee: string };
+};
 
-/**
- * The wallet surface the pool uses. Structural on purpose: the concrete wallet
- * classes narrow `type` to their own literal, so they are not assignable to
- * `AbstractNeuraiWallet` itself.
- */
 export type PrivacyWallet = Pick<
   AbstractNeuraiWallet,
   | 'getID'
@@ -36,142 +47,118 @@ export type PrivacyWallet = Pick<
   | 'getBaseCurrencyName'
   | 'buildSendTransaction'
   | 'notePrivacyPoolBalance'
-  | 'getPrivacyPoolBalance'
-  | 'getPrivacyBirth'
-  | 'forgetPrivacyBirth'
+  | 'invalidatePrivacyBalance'
 >;
 
-/** C6 needs an RPC reply within this time; pending reservations survive a timeout. */
-const RPC_TIMEOUT_MS = 45_000;
-
-/**
- * Private-wallet family of a supported wallet: Legacy P2PKH, strict ECDSA v3
- * or strict PQ v2, the address types C6 accepts for funding and withdrawals
- * (as in the web wallet, generic AuthScript v1 addresses are for contracts,
- * not wallets).
- */
-export function c6Family(wallet: PrivacyWallet): NzkFamily | null {
-  if (!wallet.secret || !isTestnetChain(wallet.network)) return null;
-  const engine = wallet.getEngineNetwork();
-  if (engine === 'xna-test') return 'legacy';
-  if (engine === 'xna-ecdsa-test') return 'ecdsa';
-  if (engine === 'xna-pq-strict-test') return 'pq';
-  return null;
+export function supportsSeldon(wallet: Pick<PrivacyWallet, 'network' | 'secret'>): boolean {
+  return !!wallet.secret && isTestnetChain(wallet.network) && CHAIN_PARAMS[wallet.network].expectedGenesisHash === TESTNET;
 }
 
-/** Why the privacy pool (C6 or C7) cannot be opened for this wallet, or null when it can. */
-export function c6BlockedReason(wallet: PrivacyWallet | undefined): string | null {
-  if (!wallet) return 'Open a testnet wallet first.';
-  if (!isTestnetChain(wallet.network)) return 'The privacy pool is testnet only. Switch to a testnet wallet to use it.';
-  if (!wallet.secret)
-    return 'This wallet has no recovery words on this device (hardware or watch-only), so it cannot open a private wallet.';
-  if (!c6Family(wallet)) return 'This wallet type cannot use the privacy pool.';
-  return null;
+export function terms(input: string, fee: string) {
+  if (!SELDON_FEES.includes(fee)) throw new Error('Invalid Seldon fee');
+  const amount = xnaToSats(amountFromInput(input.replace(',', '.')));
+  return { amount: String(amount), total: String(parseMoneySats(amount + BigInt(fee))) };
 }
 
-/**
- * Node RPC through the wallet's WSS service (`rpc.call` / `tx.broadcast`).
- * As in the library's wallet-service adapter, a negative node error code is
- * exposed as `Error.code` so publication recovery can tell a node rejection
- * from a transport failure.
- */
-export function createPrivacyRpc(wallet: PrivacyWallet): PoolRpc {
-  return async (method, params = []) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        wallet.getBackend().rpc(method, params),
-        new Promise((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error(`RPC timeout (${method}); pending operations remain reserved`)), RPC_TIMEOUT_MS);
-        }),
-      ]);
-    } catch (error) {
-      const details = (error as { details?: { node_code?: unknown } })?.details;
-      const nodeCode = details?.node_code;
-      if (error instanceof Error && Number.isInteger(nodeCode) && (nodeCode as number) < 0) {
-        (error as Error & { code?: number }).code = nodeCode as number;
-      }
-      throw error;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  };
-}
-
-/** How long a new wallet waits for its birth block: not worth holding anything up for. */
-const BIRTH_TIMEOUT_MS = 10_000;
-
-/**
- * Notes where words this app has just made were born, from the wallet's own
- * service (`c7WalletBirth`): the privacy pool then never looks for their notes
- * in older history. Without an answer in time (offline, slow service) nothing
- * is noted and the pool searches all of it, as for imported words. Only for
- * words made here: true when noted.
- */
-export async function notePrivacyBirth(wallet: Pick<AbstractNeuraiWallet, 'getBackend' | 'notePrivacyBirth'>): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const birth = await Promise.race([
-      c7WalletBirth((method, params) => wallet.getBackend().rpc(method, params)),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('birth block timeout')), BIRTH_TIMEOUT_MS);
-      }),
-    ]);
-    wallet.notePrivacyBirth(birth);
-    return true;
-  } catch (error) {
-    console.debug('[privacy] no birth block for the new words', error);
-    return false;
-  } finally {
-    if (timer) clearTimeout(timer);
+/** Decode the address locally. The public RPC must never choose the payout script. */
+export function payoutScript(address: string): string {
+  let script: string;
+  if (address.startsWith('2')) {
+    const { version, hash } = bitcoinAddress.fromBase58Check(address);
+    if (version !== CHAIN_PARAMS['xna-test'].scriptAddress) throw new Error('Invalid testnet P2SH address');
+    script = 'a914' + Buffer.from(hash).toString('hex') + '87';
+  } else {
+    if (!decodeAddress(address).network.endsWith('-test')) throw new Error('Expected testnet');
+    script = Buffer.from(encodeDestinationScript(address)).toString('hex');
   }
+  if (!isSeldonPoolScript(script)) throw new Error('Unsupported Seldon destination');
+  return script;
 }
 
-/**
- * Where the exact funding coin goes (`to`) and where the funding transaction's
- * change goes. The wallet pays itself, so the two must differ: the transaction
- * builder refuses a change address equal to a recipient. A PQ wallet that
- * reuses its address keeps the change there, as a regular send does, and the
- * coin waits on another own address until the deposit spends it. `to` is
- * missing only if the wallet has no other address.
- */
-export async function c6FundingAddresses(wallet: PrivacyWallet, reusePQAddress: boolean): Promise<{ to?: string; change: string }> {
+/** Paying ourselves requires distinct recipient and change addresses, even in PQ reuse mode. */
+export async function fundingAddresses(wallet: PrivacyWallet, reusePQAddress: boolean) {
+  if (!supportsSeldon(wallet) || wallet.walletKind === 'legacy') throw new Error('Expected testnet ECDSA or PQ');
   const change =
     reusePQAddress && wallet.walletKind === 'pq' ? await wallet.getStaticReceiveAddress() : await wallet.getChangeAddressAsync();
   const to = (await wallet.listOwnAddresses()).find(address => address !== change);
   return { to, change };
 }
 
-export interface PoolInputCoin {
-  address: string;
-  assetName: string;
-  txid: string;
-  outputIndex: number;
-  script: string;
-  satoshis: string;
-  value: string;
+export type PoolRpc = <T>(method: string, params: unknown[]) => Promise<T>;
+
+export async function exactCoin(wallet: PrivacyWallet, rpc: PoolRpc, total: string) {
+  if (!supportsSeldon(wallet) || wallet.walletKind === 'legacy') throw new Error('Expected testnet ECDSA or PQ');
+  const [own, rows, base] = await Promise.all([wallet.listOwnAddresses(), wallet.listOwnUtxos(), wallet.getBaseCurrencyName()]);
+  for (const coin of rows) {
+    if (coin.assetName !== base || coin.satoshis !== total || !own.includes(coin.address)) continue;
+    const { txid, outputIndex: vout, script } = coin;
+    if (!/^[0-9a-f]{64}$/.test(txid) || !Number.isSafeInteger(vout) || vout < 0 || script !== payoutScript(coin.address)) continue;
+    const status = await rpc<{ confirmations: number; scriptPubKey: { hex: string } } | null>('gettxout', [txid, vout, true]);
+    if (!status || !Number.isSafeInteger(status.confirmations) || status.confirmations < 1 || status.scriptPubKey.hex !== script) continue;
+    const previousTx = await rpc<string>('getrawtransaction', [txid, false]);
+    const output = parseTransaction(previousTx).outputs[vout];
+    if (computeTxid(previousTx) !== txid || output?.scriptPubKeyHex !== script || String(output.valueSats) !== total)
+      throw new Error('Seldon funding transaction mismatch');
+    return { previousTx, vout, coin };
+  }
+  return null;
 }
 
-/**
- * Sign only the given inputs of a pool transaction with the wallet's keys
- * (`inputHashTypes`: index → SIGHASH_ALL (1) or SINGLE|ANYONECANPAY (131)).
- * The key never leaves this call.
- */
-export async function signPoolInputs(
+type Funding = NonNullable<Awaited<ReturnType<typeof exactCoin>>>;
+
+export async function signDeposit(wallet: PrivacyWallet, template: string, funding: Funding, amount: string, fee: string) {
+  const { previousTx, vout, coin } = funding;
+  assertSeldonDeposit(template, { previousTx, vout, amount, fee });
+  const key = await wallet.getSigningKey(coin.address);
+  if (!key) throw new Error('Missing funding key');
+  return sign(
+    signerNetworkFor(wallet.getEngineNetwork()),
+    template,
+    [{ ...coin, value: coin.satoshis }],
+    { [coin.address]: key as Parameters<typeof sign>[3][string] },
+    { debug: false, inputHashTypes: { 0: 1 } },
+  );
+}
+
+export async function preparePayment(
   wallet: PrivacyWallet,
-  raw: string,
-  coins: PoolInputCoin[],
-  inputHashTypes: Record<number, SignHashType>,
-): Promise<string> {
-  const keys: Record<string, Parameters<typeof sign>[3][string]> = {};
-  try {
-    for (const coin of coins) {
-      const key = await wallet.getSigningKey(coin.address);
-      if (!key) throw new Error('This wallet does not own ' + coin.address);
-      keys[coin.address] = key as Parameters<typeof sign>[3][string];
+  host: PrivacyHostBridge,
+  rpc: PoolRpc,
+  request: { action: Action; account: number; input: string; fee: string; destination: string; reusePQ: boolean },
+): Promise<Payment> {
+  const { action, account, input, fee, destination, reusePQ } = request;
+  if (!supportsSeldon(wallet)) throw new Error('Expected testnet software wallet');
+  const { amount, total } = terms(input, fee);
+  let raw: string;
+  if (action === 'deposit') {
+    if (destination !== (await host.call('address', account))) throw new Error('Unexpected Seldon deposit account');
+    const funding = await exactCoin(wallet, rpc, total);
+    if (!funding) {
+      const { to, change } = await fundingAddresses(wallet, reusePQ);
+      if (!to) throw new Error('Missing second funding address');
+      const built = await wallet.buildSendTransaction([{ address: to, amount: satsToXna(total) }], { forcedChangeAddress: change });
+      raw = built.signedHex;
+      const script = payoutScript(to);
+      if (!parseTransaction(raw).outputs.some(o => o.scriptPubKeyHex === script && String(o.valueSats) === total))
+        throw new Error('Unexpected self payment');
+      return {
+        raw,
+        txid: computeTxid(raw),
+        account,
+        action: 'funding',
+        amount: total,
+        fee: String(built.feeSats),
+        destination: to,
+        deposit: { amount, fee },
+      };
     }
-    return sign(signerNetworkFor(wallet.getEngineNetwork()), raw, coins, keys, { debug: false, inputHashTypes });
-  } finally {
-    for (const address of Object.keys(keys)) delete keys[address];
+    const template = await host.call('prepareDeposit', funding.previousTx, funding.vout, amount, fee, account);
+    raw = await signDeposit(wallet, template, funding, amount, fee);
+  } else if (action === 'send') {
+    if (!isSeldonAddress(destination)) throw new Error('Invalid SLA1 address');
+    raw = await host.call('send', amount, fee, destination, account);
+  } else {
+    raw = await host.call('withdraw', amount, fee, payoutScript(destination), account);
   }
+  return { raw, txid: computeTxid(raw), account, action, amount, fee, destination };
 }

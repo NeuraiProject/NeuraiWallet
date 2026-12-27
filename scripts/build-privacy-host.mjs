@@ -2,11 +2,8 @@
 /**
  * Bundles the hidden privacy WebView (privacy-host/) into one HTML string.
  *
- * Hermes has no WebAssembly, so snarkjs and the C7 proving worker of
- * @neuraiproject/neurai-privacy run in a WebView. The worker is bundled first
- * (with the library's view tag worker embedded in it) and embedded in the page
- * script, which starts it from a blob: URL; the page loads nothing from the
- * network.
+ * Embed the official Seldon browser worker and its matching WASM. The worker
+ * verifies the WASM digest and profile before using any keys. No network loads.
  *
  * Output:
  *   blue_modules/neurai/privacy/hostHtml.generated.ts  (imported by the app)
@@ -15,9 +12,10 @@
  * Usage: node scripts/build-privacy-host.mjs
  */
 
+import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,20 +32,14 @@ const common = {
   logLevel: 'warning',
 };
 
-// The view tag worker is embedded in the pool worker, which starts a few of them
-// from a blob: URL while older pool history is searched for the wallet's notes.
-const viewTag = await build({ ...common, stdin: { contents: "import '@neuraiproject/neurai-privacy/view-tag-worker';", resolveDir: root } });
-const worker = await build({
-  ...common,
-  entryPoints: [join(root, 'privacy-host/worker.ts')],
-  define: { __PRIVACY_VIEW_TAG_SOURCE__: JSON.stringify(viewTag.outputFiles[0].text) },
-});
-const workerSource = worker.outputFiles[0].text;
+const require = createRequire(import.meta.url);
+const workerSource = readFileSync(require.resolve('@neuraiproject/neurai-privacy/worker'), 'utf8');
+const wasm = readFileSync(require.resolve('@neuraiproject/neurai-privacy/seldon.wasm')).toString('base64');
 
 const page = await build({
   ...common,
   entryPoints: [join(root, 'privacy-host/page.ts')],
-  define: { __PRIVACY_WORKER_SOURCE__: JSON.stringify(workerSource) },
+  define: { __SELDON_WASM__: JSON.stringify(wasm), __PRIVACY_WORKER_SOURCE__: JSON.stringify(workerSource) },
 });
 // An inline script ends at the first `</script`, even inside a string literal.
 const pageSource = page.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
@@ -56,7 +48,7 @@ const pageSource = page.outputFiles[0].text.replace(/<\/script/gi, '<\\/script')
 // are started from blob: URLs and inherit this policy.
 const csp = [
   "default-src 'none'",
-  "script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:",
+  "script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:",
   'worker-src blob:',
   "connect-src 'none'",
 ].join('; ');
