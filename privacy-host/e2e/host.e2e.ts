@@ -40,9 +40,12 @@ try {
   let moved = false;
   let downloaded = 0;
   let compact = false;
+  let empty = true;
   let pages = 0;
+  let calls = 0;
   const rpc = async (method: string, params: unknown[]) => {
-    const tip = compact ? 150000 : blocks.length + 9;
+    calls++;
+    const tip = compact || empty ? 150000 : blocks.length + 9;
     switch (method) {
       case 'getblockchaininfo':
         return { chain: 'test', seldon: { activation_height: 10, active_at_tip: tip >= 10, active_for_next_block: true } };
@@ -54,7 +57,7 @@ try {
           active: tip >= 10,
           height: tip,
           blockhash: hash(tip),
-          ...(compact ? { updates_max_blocks: 4096, leaves: 3, spent: 1 } : {}),
+          ...(empty ? { leaves: 0, spent: 0 } : compact ? { updates_max_blocks: 4096, leaves: 3, spent: 1 } : {}),
         };
       case 'getseldonupdates': {
         pages++;
@@ -68,17 +71,13 @@ try {
           endheight: end,
           previousblockhash: hash(start - 1),
           blockhash: hash(end),
-          leaves: 3,
-          spent: 1,
-          blocks:
-            start === 10
-              ? blocks.map((hex, i) => ({
-                  height: 10 + i,
-                  hash: hash(10 + i),
-                  previousblockhash: hash(9 + i),
-                  tx: [{ txid: computeTxid(hex), hex }],
-                }))
-              : [],
+          leaves: end < 5340 ? 1 : 3,
+          spent: end < 5340 ? 0 : 1,
+          blocks: [23, 5340].flatMap((height, i) => {
+            if (height < start || height > end) return [];
+            const hex = blocks[i];
+            return [{ height, hash: hash(height), previousblockhash: hash(height - 1), tx: [{ txid: computeTxid(hex), hex }] }];
+          }),
         };
       }
       case 'getblockhash':
@@ -97,12 +96,26 @@ try {
         throw new Error('Unexpected public method');
     }
   };
-  const chain = new SeldonChain(rpc as PoolRpc, () => {});
+  const saved = new Map<string, string>();
+  const chain = new SeldonChain(rpc as PoolRpc, () => {}, rpc, {
+    getItem: async key => saved.get(key) ?? null,
+    setItem: async (key, value) => {
+      saved.set(key, value);
+    },
+    removeItem: async key => {
+      saved.delete(key);
+    },
+  });
   await bridge.open(new Uint8Array(64).fill(22), 2, chain.read);
   const destination = await bridge.call('address', 1);
   assert(isSeldonAddress(destination));
   assert.match(await bridge.call('exportViewKey', 1), /^xsview1/);
   assert.match(await bridge.call('exportAuditKey', 1), /^xsaudit1/);
+  assert.equal((await bridge.call('sync')).height, 150000);
+  assert.equal(calls, 5);
+  assert.equal(downloaded, 0);
+  assert.equal(pages, 0);
+  empty = false;
   await bridge.call('sync');
   const deposit = await bridge.call('prepareDeposit', previousTx, 0, '100000000', '10000000', 0);
   assertSeldonDeposit(deposit, { previousTx, vout: 0, amount: '100000000', fee: '10000000' });
@@ -141,11 +154,15 @@ try {
   await bridge.call('sync');
   assert.equal(pages, 37);
   assert.equal(downloaded, beforePages);
+  assert.equal(saved.size, 1);
+  await bridge.call('sync');
+  assert.equal(pages, 37, 'replaying the cached prefix should not request any more pages');
+  assert.equal((await bridge.call('paymentProof', computeTxid(payment), 0)).height, 5340);
   assert.equal((await bridge.call('balance', 1)).confirmed, '30000000');
   assert.equal((await bridge.call('balance', 0)).confirmed, '60000000');
   await bridge.call('close');
   chain.close();
-  console.log('Seldon WebView OK: SLA1, deposit, split, payment proof, read keys, withdrawal, moving tip and rollback.');
+  console.log('Seldon WebView OK: payments, rollback, 150000 heights (5 calls empty, 37 sparse pages, 0 pages on replay).');
 } finally {
   await browser.close();
 }

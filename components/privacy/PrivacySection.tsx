@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { isSeldonAddress } from '@neuraiproject/neurai-privacy';
 import { setSensitiveClipboardString } from '../../blue_modules/clipboard';
 import { satsToXna } from '../../blue_modules/neurai/amounts';
@@ -20,6 +20,7 @@ import useScrollAboveKeyboard from '../../hooks/useScrollAboveKeyboard';
 import { useSeldon, type SeldonWallet } from '../../hooks/useSeldon';
 import loc from '../../loc';
 import { appAlert } from '../AppDialog';
+import Icon from '../Icon';
 import QRCode from '../QRCode';
 import { SettingsBadge, SettingsIconCircle, SettingsStatusLine, useSettingsPalette } from '../settings/SettingsUI';
 import { PrivacyHostProvider } from './PrivacyHost';
@@ -48,49 +49,150 @@ const actionTitle = (action: Payment['action']) =>
     funding: loc.privacy.review_funding,
   })[action];
 
+function DepositSteps({ payment, pool }: { payment: Payment; pool: SeldonWallet }) {
+  const p = useSettingsPalette();
+  const first = payment.action === 'funding';
+  const amount = xna(payment.deposit?.amount ?? payment.amount);
+  const gross = xna(first ? payment.amount : String(BigInt(payment.amount) + BigInt(payment.fee)));
+  const steps = [
+    ...(first || payment.funding ? [loc.formatString(loc.privacy.step_funding, { amount: gross }), loc.privacy.step_wait] : []),
+    loc.formatString(loc.privacy.step_authorize, { amount }),
+    loc.privacy.step_confirm,
+  ];
+  const current = first ? (pool.pending ? 1 : 0) : steps.length - (pool.pending ? 1 : 2);
+  const busy = pool.busy || (!!pool.pending && !['missing', 'failed', 'otherAccount'].includes(pool.progress));
+  return (
+    <View style={styles.steps} testID="PrivacyDepositSteps">
+      <View style={styles.row}>
+        <Text style={[styles.stepTitle, { color: p.ink }]}>{loc.privacy.tx_deposit}</Text>
+        <SettingsBadge label={String(loc.formatString(loc.privacy.step_number, { step: current + 1, total: steps.length }))} />
+      </View>
+      {steps.map((label, index) => {
+        const active = index === current;
+        const done = index < current;
+        const color = done ? p.ok.fg : active ? p.accentText : p.mutedOnCard;
+        return (
+          <View key={index} style={styles.row}>
+            <View style={[styles.stepDot, { backgroundColor: done ? p.ok.bg : active ? p.accentSoft : p.ground }]}>
+              {done ? (
+                <Icon type="material" name="check" size={18} color={color} />
+              ) : active && busy ? (
+                <ActivityIndicator size="small" color={color} testID="PrivacyWaiting" />
+              ) : (
+                <Text style={[styles.stepIndex, { color }]}>{index + 1}</Text>
+              )}
+            </View>
+            <Text style={[styles.stepLabel, active && styles.stepActive, { color }]}>{label}</Text>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function Waiting({ pool, payment }: { pool: SeldonWallet; payment: Payment }) {
+  const p = useSettingsPalette();
+  const text = {
+    checking: loc.privacy.checking,
+    waiting: payment.action === 'funding' ? loc.privacy.funding_wait : loc.privacy.sent,
+    missing: loc.privacy.pending,
+    offline: loc.privacy.poll_offline,
+    unavailable: loc.privacy.funding_unavailable,
+    building: loc.privacy.proving,
+    failed: loc.privacy.proof_retry,
+    otherAccount: loc.formatString(loc.privacy.other_account, { account: payment.account }),
+  }[pool.progress];
+  return (
+    <View style={[styles.notice, { backgroundColor: p.accentSoft }]} accessibilityLiveRegion="polite" testID="PrivacyPending">
+      <Icon name="schedule" type="material" size={22} color={p.accentText} />
+      <Text style={[styles.noticeText, { color: p.accentText }]}>{text}</Text>
+    </View>
+  );
+}
+
 function Review({ pool, payment, close }: { pool: SeldonWallet; payment: Payment; close: () => void }) {
   const { isBiometricUseCapableAndEnabled } = useBiometrics();
-  const publish = async () => {
-    if ((await isBiometricUseCapableAndEnabled()) && !(await unlockWithBiometrics())) return;
-    await pool.publish();
-  };
+  const publish = () => pool.publish(async () => !(await isBiometricUseCapableAndEnabled()) || (await unlockWithBiometrics()));
   const forget = () =>
     appAlert(loc.privacy.forget, loc.privacy.forget_warning, [
       { text: loc.privacy.cancel, style: 'cancel' },
       { text: loc.privacy.forget, style: 'destructive', onPress: () => pool.forget(close) },
     ]);
+  const stop = () =>
+    appAlert(loc.privacy.stop_deposit, loc.privacy.stop_hint, [
+      { text: loc.privacy.cancel, style: 'cancel' },
+      { text: loc.privacy.stop_deposit, onPress: () => pool.stopDeposit() },
+    ]);
+  const funding = payment.action === 'funding';
+  const deposit = payment.action === 'deposit';
+  const retry = !!pool.pending && pool.progress === 'missing';
+  const canStop =
+    !!pool.preview?.funding || (funding && !!pool.pending && ['unavailable', 'failed', 'otherAccount'].includes(pool.progress));
+  const disabled = pool.busy || !pool.snapshot;
   return (
     <Card testID="PrivacyReview">
-      <Label>{actionTitle(payment.action)}</Label>
-      <InfoRow label={loc.privacy.account} value={String(payment.account)} />
-      <InfoRow label={loc.privacy.amount} value={xna(payment.amount)} />
-      <InfoRow label={loc.privacy.fee} value={xna(payment.fee)} />
-      <InfoRow label={loc.privacy.total} value={xna(String(BigInt(payment.amount) + BigInt(payment.fee)))} divider />
-      <InfoRow label={loc.privacy.recipient} value={payment.destination} mono />
-      <Chip label={loc.privacy.copy_address} icon="content-copy" onPress={() => setSensitiveClipboardString(payment.destination)} />
-      <InfoRow label="TXID" value={payment.txid} mono />
-      <Chip label={loc.privacy.copy_txid} onPress={() => setSensitiveClipboardString(payment.txid)} />
+      {funding || deposit ? <DepositSteps pool={pool} payment={payment} /> : <Label>{actionTitle(payment.action)}</Label>}
+      {pool.pending ? (
+        <Waiting pool={pool} payment={payment} />
+      ) : funding ? (
+        <Hint>{loc.privacy.funding_hint}</Hint>
+      ) : payment.funding ? (
+        <Hint>{loc.privacy.funding_ready}</Hint>
+      ) : null}
       {payment.deposit && (
         <>
-          <Hint>{loc.privacy.funding_hint}</Hint>
           <InfoRow label={loc.privacy.tx_deposit} value={xna(payment.deposit.amount)} />
           <InfoRow label={loc.privacy.pool_fee} value={xna(payment.deposit.fee)} />
+          <Label>{loc.privacy.review_funding}</Label>
         </>
       )}
-      {pool.pending && <Hint>{pool.sent ? loc.privacy.sent : loc.privacy.pending}</Hint>}
-      {!pool.sent && (
+      <InfoRow label={loc.privacy.account} value={String(payment.account)} />
+      <InfoRow label={loc.privacy.amount} value={xna(payment.amount)} />
+      <InfoRow label={funding ? loc.privacy.network_fee : deposit ? loc.privacy.pool_fee : loc.privacy.fee} value={xna(payment.fee)} />
+      <InfoRow label={loc.privacy.total} value={xna(String(BigInt(payment.amount) + BigInt(payment.fee)))} divider />
+      <InfoRow label={loc.privacy.recipient} value={payment.destination} mono />
+      <InfoRow label="TXID" value={payment.txid} mono />
+      <ChipRow>
+        <Chip label={loc.privacy.copy_address} icon="content-copy" onPress={() => setSensitiveClipboardString(payment.destination)} />
+        <Chip label={loc.privacy.copy_txid} onPress={() => setSensitiveClipboardString(payment.txid)} />
+      </ChipRow>
+      {(!pool.pending || retry) && (
         <PrimaryButton
-          title={pool.pending ? loc.privacy.retry : loc.privacy.publish}
-          disabled={pool.busy || !pool.snapshot}
+          title={
+            retry ? loc.privacy.retry : funding ? loc.privacy.approve_funding : deposit ? loc.privacy.approve_deposit : loc.privacy.publish
+          }
+          disabled={disabled}
+          busy={pool.busy}
           onPress={publish}
           testID="PrivacyPublish"
         />
       )}
-      {pool.pending ? (
-        <OutlineButton title={loc.privacy.forget} onPress={forget} disabled={pool.busy || !pool.snapshot} danger />
-      ) : (
-        <OutlineButton title={loc.privacy.cancel} onPress={close} disabled={pool.busy} />
+      {!!pool.pending && pool.progress === 'failed' && (
+        <PrimaryButton title={loc.privacy.prepare_again} disabled={pool.busy} onPress={pool.refresh} />
       )}
+      {canStop ? (
+        <OutlineButton title={loc.privacy.stop_deposit} disabled={disabled} onPress={stop} />
+      ) : retry ? (
+        <OutlineButton title={loc.privacy.forget} onPress={forget} disabled={disabled} danger />
+      ) : (
+        !pool.pending && <OutlineButton title={loc.privacy.cancel} onPress={close} disabled={pool.busy} />
+      )}
+    </Card>
+  );
+}
+
+function DepositDone({ payment, finish }: { payment: Payment; finish: () => void }) {
+  const p = useSettingsPalette();
+  return (
+    <Card testID="PrivacyDepositDone">
+      <View style={styles.row} accessibilityLiveRegion="polite">
+        <Icon name="check-circle" type="material" size={28} color={p.ok.dot} />
+        <Text style={[styles.stepTitle, { color: p.ok.fg }]}>{loc.privacy.deposit_done}</Text>
+      </View>
+      <InfoRow label={loc.privacy.tx_deposit} value={xna(payment.amount)} />
+      <InfoRow label="TXID" value={payment.txid} mono />
+      <Chip label={loc.privacy.copy_txid} onPress={() => setSensitiveClipboardString(payment.txid)} />
+      <PrimaryButton title={loc.privacy.finish} onPress={finish} />
     </Card>
   );
 }
@@ -99,8 +201,8 @@ function Operations({ pool, wallet }: { pool: SeldonWallet; wallet: PrivacyWalle
   const { isPQAddressReuseEnabled } = useSettings();
   const legacy = wallet.walletKind === 'legacy';
   const [action, setAction] = useState<Action>(legacy ? 'send' : 'deposit');
-  const [input, setInput] = useState(!legacy && pool.funded ? satsToXna(pool.funded.amount) : '');
-  const [fee, setFee] = useState(!legacy && pool.funded ? pool.funded.fee : SELDON_FEES[0]);
+  const [input, setInput] = useState('');
+  const [fee, setFee] = useState(SELDON_FEES[0]);
   const [to, setTo] = useState('');
   const destination = action === 'deposit' ? pool.address : to.trim();
   let total = '';
@@ -234,8 +336,8 @@ function Session({ wallet, account, close }: { wallet: PrivacyWallet; account: n
   const snap = pool.snapshot;
   const status = pool.phase || (snap ? loc.privacy.block + ' ' + snap.tip.height : loc.privacy.badge_locked);
   useEffect(() => {
-    if (pool.error || payment) keyboard.scrollRef.current?.scrollTo({ y: 0 });
-  }, [pool.error, payment, keyboard.scrollRef]);
+    if (pool.error || payment?.txid || pool.completed) keyboard.scrollRef.current?.scrollTo({ y: 0 });
+  }, [pool.error, payment?.txid, pool.pending?.txid, pool.completed, keyboard.scrollRef]);
   return (
     <ScrollView
       ref={keyboard.scrollRef}
@@ -263,7 +365,7 @@ function Session({ wallet, account, close }: { wallet: PrivacyWallet; account: n
       </Card>
       {!!pool.address && (
         <>
-          {!pool.preview && (
+          {(!pool.preview || area !== 'pay') && (
             <ChipRow>
               <Chip label={loc.privacy.operations} active={area === 'pay'} disabled={pool.busy} onPress={() => setArea('pay')} />
               <Chip label={loc.privacy.area_address} active={area === 'address'} disabled={pool.busy} onPress={() => setArea('address')} />
@@ -271,9 +373,18 @@ function Session({ wallet, account, close }: { wallet: PrivacyWallet; account: n
               <Chip label={loc.privacy.disclosures} active={area === 'review'} disabled={pool.busy} onPress={() => setArea('review')} />
             </ChipRow>
           )}
+          {area !== 'pay' && (pool.preview || pool.completed) && (
+            <PrimaryButton title={pool.completed ? loc.privacy.deposit_done : loc.privacy.approve_deposit} onPress={() => setArea('pay')} />
+          )}
           {area === 'address' && <Address address={pool.address} />}
           {area === 'pay' &&
-            (payment ? <Review pool={pool} payment={payment} close={close} /> : <Operations pool={pool} wallet={wallet} />)}
+            (payment ? (
+              <Review pool={pool} payment={payment} close={close} />
+            ) : pool.completed ? (
+              <DepositDone payment={pool.completed} finish={pool.finish} />
+            ) : (
+              <Operations pool={pool} wallet={wallet} />
+            ))}
           {area === 'activity' && snap && (
             <>
               {!snap.receipts.length && <Hint>{loc.privacy.activity_empty}</Hint>}
@@ -359,6 +470,14 @@ const styles = StyleSheet.create({
   content: { padding: 16, rowGap: 14, paddingBottom: 36 },
   row: { flexDirection: 'row', alignItems: 'center', columnGap: 12 },
   title: { flex: 1, fontSize: 20, fontWeight: '700' },
+  steps: { rowGap: 9 },
+  stepTitle: { flex: 1, fontSize: 17, fontWeight: '700' },
+  stepDot: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  stepIndex: { fontSize: 13, fontWeight: '700' },
+  stepLabel: { flex: 1, fontSize: 14, lineHeight: 19 },
+  stepActive: { fontWeight: '700' },
+  notice: { flexDirection: 'row', columnGap: 10, padding: 12, borderRadius: 12, alignItems: 'center' },
+  noticeText: { flex: 1, fontSize: 14, lineHeight: 20, fontWeight: '500' },
   code: { fontFamily: 'monospace', fontSize: 13 },
   qr: { alignItems: 'center', backgroundColor: '#ffffff', padding: 12, borderRadius: 16 },
 });

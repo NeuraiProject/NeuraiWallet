@@ -148,7 +148,7 @@ The recipient picker reads a verified directory. Private messages select the exa
 
 To receive, the chat identity publishes the key others encrypt to, with one tap. In a classic pool, a reveal spends a small burn from the chat address. In a post-quantum pool, the `NKEM` registration follows the consensus template: one input from the chat address's largest coin (SIGHASH_ALL), output 0 back to the same address minus the fee, output 1 the zero-value `NKEM` script; it costs only the fee. An address keeps its first registration for life, so a key registered from other words is reported, not replaced. Settings select the wallet service endpoint. Hardware (ESP32) messaging needs firmware with DePIN RPC 6 / format 3, and only in classic pools; older firmware is reported as unsupported instead of falling back to obsolete reads.
 
-The published `@neuraiproject/neurai-rpc@0.12.1` and `@neuraiproject/neurai-depin-msg@6.0.2` are installed from npm. Exact versions and registry integrity are pinned in `package-lock.json`.
+The published `@neuraiproject/neurai-rpc@0.12.2` and `@neuraiproject/neurai-depin-msg@6.0.2` are installed from npm. Exact versions and registry integrity are pinned in `package-lock.json`.
 
 ## Neurai Connect
 
@@ -201,22 +201,20 @@ The app can reuse a public prefix of up to 1 MB after checking its last
 hash against the active chain. No wallet identifier, note or key is cached
 by this scanner.
 
-This test build pins the local 0.6.1 tarball under `vendor/`. Once that
-exact version is published, run `npm install --save-exact @neuraiproject/neurai-privacy@0.6.1`
-and `npm run privacy:host`, then remove the unreferenced archive.
-
 - **Deposit** from a testnet ECDSA v3 or strict PQ v2 wallet. If there is no
   confirmed output worth exactly the deposit plus the pool fee, review the
-  transparent self-payment first. After confirmation, refresh the same account
-  and review the prefilled deposit. The app checks the previous transaction,
-  output script, amount and unsigned template before signing the funding input.
+  transparent self-payment first. The app waits for one confirmation, checks
+  the exact output from that transaction, then prepares the deposit for a
+  separate approval. Closing the tab pauses monitoring. Reopen the same
+  wallet and account to resume, even after restarting the app.
 - **Send** to a complete SLA1 address (2,596 characters starting with
   `xsel534c4131`). The worker selects a note, split or two-note join.
 - **Withdraw** a single note minus the fee to testnet P2SH, AuthScript v1,
   PQ v2 or ECDSA v3. Direct Legacy P2PKH deposits and payouts are excluded.
 - Review the amount, fee and destination before broadcasting. An encrypted
-  pending transaction survives restarts. Refresh to check confirmation before
-  retrying the original transaction. Discarding a local copy cannot undo a payment.
+  pending transaction survives restarts. While the tab is open, it checks
+  for confirmation at each new block and every 15 seconds. Only the original
+  transaction can be retried. Discarding a local copy cannot undo a payment.
 
 ### Payment and account reviews
 

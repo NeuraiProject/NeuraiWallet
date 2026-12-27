@@ -28,6 +28,7 @@ export type Payment = {
   raw: string;
   txid: string;
   deposit?: { amount: string; fee: string };
+  funding?: { txid: string; vout: number };
 };
 
 export type PrivacyWallet = Pick<
@@ -86,6 +87,11 @@ export async function fundingAddresses(wallet: PrivacyWallet, reusePQAddress: bo
 
 export type PoolRpc = <T>(method: string, params: unknown[]) => Promise<T>;
 
+async function spendable(rpc: PoolRpc, txid: string, vout: number, script: string) {
+  const status = await rpc<{ confirmations: number; scriptPubKey: { hex: string } } | null>('gettxout', [txid, vout, true]);
+  return !!status && Number.isSafeInteger(status.confirmations) && status.confirmations >= 1 && status.scriptPubKey.hex === script;
+}
+
 export async function exactCoin(wallet: PrivacyWallet, rpc: PoolRpc, total: string) {
   if (!supportsSeldon(wallet) || wallet.walletKind === 'legacy') throw new Error('Expected testnet ECDSA or PQ');
   const [own, rows, base] = await Promise.all([wallet.listOwnAddresses(), wallet.listOwnUtxos(), wallet.getBaseCurrencyName()]);
@@ -93,8 +99,7 @@ export async function exactCoin(wallet: PrivacyWallet, rpc: PoolRpc, total: stri
     if (coin.assetName !== base || coin.satoshis !== total || !own.includes(coin.address)) continue;
     const { txid, outputIndex: vout, script } = coin;
     if (!/^[0-9a-f]{64}$/.test(txid) || !Number.isSafeInteger(vout) || vout < 0 || script !== payoutScript(coin.address)) continue;
-    const status = await rpc<{ confirmations: number; scriptPubKey: { hex: string } } | null>('gettxout', [txid, vout, true]);
-    if (!status || !Number.isSafeInteger(status.confirmations) || status.confirmations < 1 || status.scriptPubKey.hex !== script) continue;
+    if (!(await spendable(rpc, txid, vout, script))) continue;
     const previousTx = await rpc<string>('getrawtransaction', [txid, false]);
     const output = parseTransaction(previousTx).outputs[vout];
     if (computeTxid(previousTx) !== txid || output?.scriptPubKeyHex !== script || String(output.valueSats) !== total)
@@ -105,6 +110,28 @@ export async function exactCoin(wallet: PrivacyWallet, rpc: PoolRpc, total: stri
 }
 
 type Funding = NonNullable<Awaited<ReturnType<typeof exactCoin>>>;
+
+/** Resume only the self-payment that the user approved. An address index can
+ * lag behind a block, and another UTXO may have exactly the same amount. */
+export async function confirmedFunding(wallet: PrivacyWallet, rpc: PoolRpc, payment: Payment): Promise<Funding | null> {
+  const { action, deposit, destination: address, raw, txid, amount: satoshis } = payment;
+  if (
+    !supportsSeldon(wallet) ||
+    wallet.walletKind === 'legacy' ||
+    action !== 'funding' ||
+    !deposit ||
+    computeTxid(raw) !== txid ||
+    terms(satsToXna(deposit.amount), deposit.fee).total !== satoshis ||
+    !(await wallet.listOwnAddresses()).includes(address)
+  )
+    throw new Error('Wrong funding wallet or amount');
+  const script = payoutScript(address);
+  const vout = parseTransaction(raw).outputs.findIndex(o => o.scriptPubKeyHex === script && String(o.valueSats) === satoshis);
+  if (vout < 0) throw new Error('Missing funding output');
+  if (!(await spendable(rpc, txid, vout, script))) return null;
+  const coin = { address, assetName: await wallet.getBaseCurrencyName(), txid, outputIndex: vout, script, satoshis };
+  return { previousTx: raw, vout, coin };
+}
 
 export async function signDeposit(wallet: PrivacyWallet, template: string, funding: Funding, amount: string, fee: string) {
   const { previousTx, vout, coin } = funding;
@@ -118,6 +145,20 @@ export async function signDeposit(wallet: PrivacyWallet, template: string, fundi
     { [coin.address]: key as Parameters<typeof sign>[3][string] },
     { debug: false, inputHashTypes: { 0: 1 } },
   );
+}
+
+export async function prepareDeposit(
+  wallet: PrivacyWallet,
+  host: PrivacyHostBridge,
+  funding: Funding,
+  account: number,
+  amount: string,
+  fee: string,
+): Promise<Payment> {
+  const destination = await host.call('address', account);
+  const template = await host.call('prepareDeposit', funding.previousTx, funding.vout, amount, fee, account);
+  const raw = await signDeposit(wallet, template, funding, amount, fee);
+  return { raw, txid: computeTxid(raw), account, action: 'deposit', amount, fee, destination };
 }
 
 export async function preparePayment(
@@ -152,8 +193,7 @@ export async function preparePayment(
         deposit: { amount, fee },
       };
     }
-    const template = await host.call('prepareDeposit', funding.previousTx, funding.vout, amount, fee, account);
-    raw = await signDeposit(wallet, template, funding, amount, fee);
+    return prepareDeposit(wallet, host, funding, account, amount, fee);
   } else if (action === 'send') {
     if (!isSeldonAddress(destination)) throw new Error('Invalid SLA1 address');
     raw = await host.call('send', amount, fee, destination, account);

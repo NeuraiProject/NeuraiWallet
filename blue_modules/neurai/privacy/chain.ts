@@ -14,12 +14,18 @@ type Block = {
 type PublicCache = { blocks: Map<number, Block>; last?: Block; bytes: number };
 const caches = new WeakMap<object, PublicCache>();
 
+function missingTransaction(err: unknown) {
+  const e = err as { code?: number; details?: { node_code?: number }; error?: { code?: number } };
+  return (e?.details?.node_code ?? e?.error?.code ?? e?.code) === -5;
+}
+
 /** The SDK replays the whole branch on each sync. Keep only the public block
  * fields it consumes, keyed by height and hash. Recheck the cached anchor
  * against the active branch on every replay, including after a moving tip. */
 export class SeldonChain {
   private readonly pages: SeldonPages;
   private compact = false;
+  private rpcFailed = false;
   private readonly cache: PublicCache;
   private anchor = '';
   moved = false;
@@ -49,6 +55,9 @@ export class SeldonChain {
         ]);
         if (!this.active) throw new Error('Closed session');
         return result;
+      } catch (error) {
+        this.rpcFailed = true;
+        throw error;
       } finally {
         clearTimeout(timer);
       }
@@ -71,6 +80,11 @@ export class SeldonChain {
 
   readonly read: Rpc = async (method, params) => {
     if (!this.active) throw new Error('Closed session');
+    if (method === 'getblockchaininfo') {
+      // Each SDK sync starts here, including a retry after a moving tip.
+      this.moved = false;
+      this.rpcFailed = false;
+    }
     if (method === 'getbestblockhash') {
       const current = await this.call<string>(method, params);
       this.moved = current !== this.anchor;
@@ -79,7 +93,6 @@ export class SeldonChain {
       return current;
     }
     if (method === 'getseldonstate') {
-      this.moved = false;
       const state = await this.call<State>(method, params);
       this.target = state.height;
       this.anchor = state.blockhash;
@@ -144,7 +157,9 @@ export class SeldonChain {
   };
 
   async discardPages() {
-    if (this.compact) await this.pages.clear();
+    // A disconnected RPC is not evidence that the disk prefix is invalid.
+    // New pages stay in memory until the worker has checked their counters.
+    if (this.compact && !this.rpcFailed) await this.pages.clear();
   }
 
   get rpc() {
@@ -160,19 +175,28 @@ export class SeldonChain {
     if ((await this.call('getblockhash', [tip.height])) !== tip.blockhash) throw new Error('Seldon branch changed');
   }
 
-  async confirmed(payment: Payment, tip: Tip) {
+  /** Without a synchronized tip this is only a wake-up signal. Before
+   * advancing a payment, verify its inclusion against the worker's branch. */
+  async paymentStatus(txid: string, tip?: Tip): Promise<'missing' | 'waiting' | 'mined'> {
+    let info: { hex: string; confirmations?: number; blockhash?: string };
     try {
-      const info = await this.call<{ hex: string; confirmations: number; blockhash: string }>('getrawtransaction', [payment.txid, true]);
-      if (!Number.isSafeInteger(info.confirmations) || info.confirmations < 1 || computeTxid(info.hex) !== payment.txid) return false;
-      const height = tip.height - info.confirmations + 1;
-      return (
-        height >= 0 &&
-        info.blockhash === (await this.call('getblockhash', [height])) &&
-        tip.blockhash === (await this.call('getbestblockhash', []))
-      );
-    } catch {
-      return false;
+      info = await this.call('getrawtransaction', [txid, true]);
+    } catch (error) {
+      if (missingTransaction(error)) return 'missing';
+      throw error;
     }
+    if (computeTxid(info.hex) !== txid) throw new Error('Unexpected transaction');
+    const confirmations = info.confirmations ?? 0;
+    if (!Number.isSafeInteger(confirmations) || confirmations < 1) return 'waiting';
+    if (!tip) return 'mined';
+    const height = tip.height - confirmations + 1;
+    if (
+      height < 0 ||
+      info.blockhash !== (await this.call('getblockhash', [height])) ||
+      tip.blockhash !== (await this.call('getbestblockhash', []))
+    )
+      return 'waiting';
+    return 'mined';
   }
 
   async requireAbsent(txid: string) {
@@ -180,8 +204,7 @@ export class SeldonChain {
     try {
       await this.call('getrawtransaction', [txid, true]);
     } catch (err) {
-      const e = err as { code?: number; details?: { node_code?: number }; error?: { code?: number } };
-      if ((e?.details?.node_code ?? e?.error?.code ?? e?.code) === -5) return;
+      if (missingTransaction(err)) return;
       throw err;
     }
     throw new Error('Payment already known');

@@ -129,6 +129,144 @@ describe('Seldon testnet boundary', () => {
 });
 
 describe('Seldon transport', () => {
+  it('follows the exact self-payment on a new tip and the timer, then waits for a separate approval', async () => {
+    const source = NeuraiECDSAWallet.forNetwork('testnet', words);
+    const [owner, change] = await source.listOwnAddresses();
+    const funding = createPaymentTransaction({
+      inputs: [{ txid: id, vout: 2 }],
+      payments: [
+        { address: change, valueSats: 100010000000n },
+        { address: owner, valueSats: 100010000000n },
+      ],
+    }).rawTx;
+    const fundingId = computeTxid(funding);
+    const index = parseTransaction(funding).outputs.findIndex(o => o.scriptPubKeyHex === payoutScript(owner));
+    const build = jest.spyOn(source, 'buildSendTransaction').mockResolvedValue({ signedHex: funding, feeSats: 50000n } as never);
+    const rows = jest.spyOn(source, 'listOwnUtxos').mockResolvedValue([]);
+    const store = new PendingPayment(seed);
+    const local = await createLocalWallet({ seed, wasm });
+    let read!: Rpc;
+    const open = async (_seed: Uint8Array, _accounts: number, transport: Rpc) => {
+      read = transport;
+    };
+    const call = async (method: keyof typeof local, ...args: unknown[]) =>
+      method === 'sync' ? local.sync(read) : Reflect.apply(local[method], local, args);
+    jest.mocked(usePrivacyHost).mockReturnValue({ open, call } as unknown as PrivacyHostBridge);
+    let funded = false,
+      spendable = false,
+      deposited = false;
+    const sent: string[] = [];
+    const nextBlock = 'dc'.repeat(32);
+    let onTip: (() => Promise<void>) | undefined;
+    const rpc = jest.fn(async (method: string, params: unknown[]) => {
+      if (method === 'gettxout') {
+        if (!spendable || params[0] !== fundingId || params[1] !== index || params[2] !== true) return null;
+        return { confirmations: 1, scriptPubKey: { hex: payoutScript(owner) } };
+      }
+      if (method === 'getrawtransaction') {
+        if (!params[1]) return funding;
+        if (params[0] === fundingId) return { hex: funding, confirmations: funded ? 1 : 0, blockhash: id };
+        return { hex: sent[1], confirmations: deposited ? 1 : 0, blockhash: nextBlock };
+      }
+      if (method === 'testmempoolaccept') return [{ txid: computeTxid((params[0] as string[])[0]), allowed: true }];
+      if (method === 'sendrawtransaction') {
+        const raw = String(params[0]);
+        if ((await store.load())?.raw !== raw) throw new Error('Unpersisted payment');
+        sent.push(raw);
+        return computeTxid(raw);
+      }
+      if (deposited) {
+        if (method === 'getseldonstate') return { ...activePool, height: 11, blockhash: nextBlock };
+        if (method === 'getbestblockhash' || (method === 'getblockhash' && params[0] === 11)) return nextBlock;
+        if (method === 'getblock' && params[0] === nextBlock)
+          return { height: 11, hash: nextBlock, previousblockhash: id, tx: [{ txid: computeTxid(sent[1]), hex: sent[1] }] };
+      }
+      return mockState(method, params);
+    });
+    jest.spyOn(source, 'getBackend').mockReturnValue({
+      kind: 'wss',
+      rpc,
+      onChainTip: (fn: typeof onTip) => {
+        onTip = fn;
+        return () => {
+          onTip = undefined;
+        };
+      },
+    } as never);
+    let pool!: ReturnType<typeof useSeldon>;
+    let renderer!: TestRenderer.ReactTestRenderer;
+    function Probe() {
+      // eslint-disable-next-line react-hooks/globals -- expose hook results to the test
+      pool = useSeldon(source, 0);
+      return null;
+    }
+    const mount = () =>
+      act(async () => {
+        renderer = TestRenderer.create(React.createElement(Probe));
+      });
+    const tick = () =>
+      act(async () => {
+        await jest.advanceTimersByTimeAsync(15000);
+      });
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    try {
+      await mount();
+      await act(async () => pool.prepare({ action: 'deposit', input: '1000', fee: '10000000', destination: pool.address, reusePQ: false }));
+      expect(pool.preview).toMatchObject({
+        action: 'funding',
+        amount: '100010000000',
+        deposit: { amount: '100000000000', fee: '10000000' },
+      });
+      await act(async () => pool.publish(async () => true));
+      expect(sent).toEqual([funding]);
+      expect(pool.progress).toBe('waiting');
+      const scans = () => rpc.mock.calls.filter(([method]) => method === 'getseldonstate').length;
+      const before = scans();
+      await tick();
+      expect(scans()).toBe(before);
+      const oldListener = onTip!;
+      await act(async () => renderer.unmount());
+      expect(onTip).toBeUndefined();
+      await oldListener();
+      await mount();
+      expect(pool.pending?.txid).toBe(fundingId);
+      funded = true;
+      await act(async () => onTip!());
+      expect(pool.progress).toBe('unavailable');
+      expect(pool.preview).toBeNull();
+      spendable = true;
+      await tick();
+      expect(pool.preview).toMatchObject({
+        action: 'deposit',
+        amount: '100000000000',
+        fee: '10000000',
+        funding: { txid: fundingId, vout: index },
+      });
+      expect(onTip).toBeUndefined();
+      expect((await store.load())?.txid).toBe(fundingId);
+      await act(async () => pool.publish(async () => false));
+      expect(sent).toHaveLength(1);
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(rows).toHaveBeenCalledTimes(1);
+      await act(async () => pool.publish(async () => true));
+      expect(sent).toHaveLength(2);
+      expect(parseTransaction(sent[1]).inputs[0]).toMatchObject({ txid: fundingId, vout: index });
+      expect((await store.load())?.txid).toBe(computeTxid(sent[1]));
+      deposited = true;
+      await act(async () => onTip!());
+      expect(pool.pending).toBeNull();
+      expect(pool.completed?.txid).toBe(computeTxid(sent[1]));
+      expect(pool.snapshot?.balance.confirmed).toBe('100000000000');
+      expect(onTip).toBeUndefined();
+      expect(await store.load()).toBeNull();
+    } finally {
+      await act(async () => renderer.unmount());
+      jest.useRealTimers();
+      local.close();
+      await store.load().then(p => p && store.clear(p.txid));
+      store.close();
+    }
+  }, 60000);
   it('recovers a lost broadcast response on reopen and clears the pending deposit only on the confirmed branch', async () => {
     const owner = await wallet.getStaticReceiveAddress();
     const previousTx = createPaymentTransaction({
@@ -201,8 +339,9 @@ describe('Seldon transport', () => {
       const payment = pool.preview;
       expect(payment?.amount).toBe('100000000');
       expect(broadcast).toBe('');
-      await act(async () => pool.publish());
-      expect(pool.error).toBeTruthy();
+      await act(async () => pool.publish(async () => true));
+      expect(pool.progress).toBe('waiting');
+      expect(pool.error).toBe('');
       expect(stored).toBe(payment?.raw);
       expect(broadcast).toBe(stored);
       await unmount();
@@ -299,6 +438,13 @@ describe('Seldon transport', () => {
     await replay();
     expect(saved.size).toBe(1);
     expect([...saved.values()][0]).not.toContain('unexpected');
+    const interrupted = new SeldonChain(rpc as PoolRpc, jest.fn(), {}, storage);
+    await interrupted.read('getseldonstate', [PROFILE]);
+    rpc.mockRejectedValueOnce(new Error('Offline'));
+    await expect(interrupted.read('getbestblockhash', [])).rejects.toThrow('Offline');
+    await interrupted.discardPages();
+    expect(saved.size).toBe(1);
+    interrupted.close();
     await replay();
     expect(rpc.mock.calls.filter(([m]) => m === 'getseldonupdates')).toHaveLength(1);
     hash = 'cc'.repeat(32);

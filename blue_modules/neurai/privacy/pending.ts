@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { computeTxid } from '@neuraiproject/neurai-create-transaction';
+import { computeTxid, parseTransaction } from '@neuraiproject/neurai-create-transaction';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
@@ -38,7 +38,24 @@ export class PendingPayment {
     if (computeTxid(payment.raw) !== payment.txid) throw new Error('Invalid transaction');
     const existing = await this.load();
     if (this.closed) throw new Error('Pending store closed');
-    if (existing && existing.txid !== payment.txid) throw new Error('Resolve the pending Seldon transaction first');
+    // Keep the original encrypted intent through review and restarts. Only
+    // replace it on explicit approval of the deposit spending its exact output.
+    if (existing?.txid !== payment.txid && (existing || payment.funding)) {
+      const inputs = parseTransaction(payment.raw).inputs;
+      if (
+        existing?.action !== 'funding' ||
+        payment.action !== 'deposit' ||
+        !existing.deposit ||
+        existing.account !== payment.account ||
+        existing.deposit.amount !== payment.amount ||
+        existing.deposit.fee !== payment.fee ||
+        payment.funding?.txid !== existing.txid ||
+        inputs.length !== 1 ||
+        inputs[0].txid !== existing.txid ||
+        inputs[0].vout !== payment.funding.vout
+      )
+        throw new Error('Resolve the pending Seldon transaction first');
+    }
     const nonce = globalThis.crypto.getRandomValues(new Uint8Array(24));
     const clear = utf8ToBytes(JSON.stringify(payment));
     try {
